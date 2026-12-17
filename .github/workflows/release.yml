@@ -5,6 +5,14 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (e.g. v0.3.0)"
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -37,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="k0-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="k0-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           src="target/${{ matrix.target }}/release/k0"
           if [ -f "$src.exe" ]; then src="$src.exe"; fi
@@ -69,7 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/SHA256SUMS \
-            --title "K0 ${GITHUB_REF_NAME}" \
+          gh release create "${RELEASE_TAG}" dist/*.tar.gz dist/SHA256SUMS \
+            --title "K0 ${RELEASE_TAG}" \
             --notes-file CHANGELOG.md \
             --verify-tag
