@@ -129,9 +129,9 @@ let x=readAll();(print(slen(x));print(x);x)
 
 字符数 K0 为 721，Python 为 1,129（−36.1%）。K0 源码经 `k0 fmt` 规范化，且每个任务先验证 K0、Python、Python `ast.unparse` 版本 stdout 逐字节一致后才计数；K0 也显式写 `print`，没有利用顶层结果自动打印去拉低数字。因此这是保守口径；没有做 LLM 生成准确率 A/B，也没有测模块/ADT 语法在更多任务上的平均 token 优势。
 
-执行速度不是主要目标：简单栈式 VM 在 CPU 重的任务上仍比 CPython 慢（0.2.0 本机 `fib(30)` 479 ms vs 66 ms；尾递归求和 1,000,000 项 207 ms vs 40 ms），但二进制启动更快（几个小任务约 2.6 ms vs 12 ms；7 次中位数，含进程启动）。见 [`bench/RESULTS.md`](bench/RESULTS.md)。
+执行速度不是主要目标：简单栈式 VM 在 CPU 重的任务上仍比 CPython 慢（0.2.0 本机 `fib(30)` 487 ms vs 67 ms；尾递归求和 1,000,000 项 227 ms vs 44 ms），但二进制启动更快（几个小任务约 3–4 ms vs 14 ms；7 次中位数，含进程启动）。见 [`bench/RESULTS.md`](bench/RESULTS.md)。
 
-0.2 已做一轮 VM 常数因子优化（`b190f25`）：`fib(30)` 约 606→483 ms（1.26×），尾递归求和 253→206 ms（1.23×），`map`+`filter` 回调负载 95→73 ms（1.31×），闭包调用循环 70→50 ms（1.40×）。这是复用调用帧与实参槽、共享闭包原型、避免高阶回调临时 `Vec` 的结果，不是 JIT。测量方法、基线提交、复现脚本和完整表见 [`bench/OPTIMIZATION.md`](bench/OPTIMIZATION.md) 与 [`bench/perf_results.json`](bench/perf_results.json)。
+0.2 已做一轮 VM 常数因子优化（`b190f25`，六个负载相对首版 release 为 1.14–1.31×）：`fib(30)` 约 603→489 ms（1.23×），尾递归求和 258→227 ms（1.14×），`map`+`filter` 回调负载 97→79 ms（1.23×），闭包调用循环 71→54 ms（1.31×）。这是复用调用帧与实参槽、共享闭包原型、避免高阶回调临时 `Vec` 的结果，不是 JIT。测量方法、基线提交、复现脚本和完整表见 [`bench/OPTIMIZATION.md`](bench/OPTIMIZATION.md) 与 [`bench/perf_results.json`](bench/perf_results.json)。
 
 ## 验证状态
 

@@ -83,7 +83,7 @@ source → modules::load（解析每个文件 → span 平移 → 展开 use）
 
 - **闭包**：编译期为每个自由变量记录捕获来源（父局部槽或父 upvalue），`MakeClosure` 前按顺序压栈。运行期闭包持有不可变的 `Rc<Vec<Value>>` 与 `Rc<FnProto>`；变量不可变，按值捕获无生命周期问题。
 - **调用与帧**：`Closure` 的原型是 `Rc<FnProto>`，VM 缓存 `module.protos` 引用；`Call` 移除被调值后直接复用实参槽作为新帧局部槽，不分配每帧 `Vec`；`TailCall` 在栈上交换实参、截断并替换当前帧/指令指针；`run_frames_inner` 把当前帧放在局部变量，`frames` 只保存调用者。`map`/`filter`/`fold` 的闭包回调走 `apply_args<const N>`，直接从定长数组填栈。
-- **ADT 运行时**：`ValueKind::Adt(Rc<AdtValue { ctor, fields }>)` 表示已构造值；`ValueKind::Ctor(u32)` 表示非空构造器函数。`Constant::Ctor(id)` 在 VM 里按 `module.ctors[id].arity` 决定得到值还是函数。`TestCtor`/`GetField`/`MatchFail` 是 0.2 新增指令；`show`/`==` 递归处理 ADT（函数与未应用构造器不能比较/显示）。`Module.ctors` 固定按预置 Option/Result 优先、再源码顺序分配全局 tag；每个模块都带完整表。
+- **ADT 运行时**：`ValueKind::Adt(Rc<AdtValue { ctor, fields }>)` 表示已构造值；`ValueKind::Ctor(u32)` 表示非空构造器函数。`Constant::Ctor(id)` 在 VM 里按 `module.ctors[id].arity` 决定得到值还是函数。`TestCtor`/`GetField`/`MatchFail` 是 0.2 新增指令；`show` 与 `==` 的结构遍历用显式工作栈，ADT/list/闭包值的释放由 `Value` 的自定义 `Drop` 用工作栈完成（唯一 Rc 才展开，共享 Rc 只减计数），因此深层递归 ADT（如 20,000 层 `Nat`）不会耗尽 Rust 栈。函数与未应用构造器不能比较/显示。`Module.ctors` 固定按预置 Option/Result 优先、再源码顺序分配全局 tag；每个模块都带完整表。
 - **可恢复错误**：`tryToInt`/`tryReadFile`/`tryWriteFile`/`get`/`getEnv` 返回预置 ADT 的 `Ok`/`Err` 或 `Some`/`None` 值；失败的 OS/解析信息放在 Err 字符串里。原有 `toInt`/`readFile`/`writeFile`/`error` 的终止语义保持不变；`eprint` 写 stderr 并报告 E0411。强制版本只提供这些原语，没有异常捕获。
 - **运行时错误**：每条指令带 span；错误从内层 `run_frames_inner` 返回时逐层附上活动帧（最多 32 条，最内层在前）。`--json` 通过同一 `Source` 输出 `file/line/col/endLine/endCol`，trace 也带文件。
 - **字节码 v3**：自包含，保存 `sources: Vec<(name,text)>`（按加载顺序拼接后的全局 span 空间）、constants、protos、ctors、globals、每指令 debug span。读取器使用带边界检查的切片，长度字段不直接预分配不可信内存；`validate` 检查所有索引/跳转/局部/捕获/原型/常量（含 `Ctor` id）、每函数 `Return` 结尾、locations 与 code 对齐。`deserialize_never_panics_on_mutated_bytes` 对每个字节异或后仍不 panic。
@@ -111,7 +111,7 @@ K0 **不是** OS 沙箱：`readFile`/`writeFile` 和 `tryReadFile`/`tryWriteFile
 ## 实测
 
 - **Token**：7 个原任务，K0 规范形式对 Python 降低 20.5%（DeepSeek-V3）、22.9%（`o200k_base`）、23.4%（`cl100k_base`）。这是保守口径：K0 也显式 `print`，未利用顶层结果自动打印；Python 基线为正常写法，并另比 `ast.unparse` 去空行的规范化版本（−20.1% / −22.9% / −23.6%）。逐题数据见 [`../bench/RESULTS.md`](../bench/RESULTS.md)。
-- **执行**：0.2.0 本机 `fib(30)` 约 479 ms（CPython 66 ms），尾递归求和 1,000,000 项约 207 ms（CPython 40 ms）；小任务约 2.6 ms（CPython 约 12 ms）。0.2 的常数因子优化相对首版在六个负载上为 1.19–1.40×；方法与数据见 [`../bench/OPTIMIZATION.md`](../bench/OPTIMIZATION.md)。
+- **执行**：0.2.0 本机 `fib(30)` 约 487 ms（CPython 67 ms），尾递归求和 1,000,000 项约 227 ms（CPython 44 ms）；小任务约 3–4 ms（CPython 约 14 ms）。0.2 的常数因子优化相对首版在六个负载上为 1.14–1.31×；方法与数据见 [`../bench/OPTIMIZATION.md`](../bench/OPTIMIZATION.md)。
 - **正确性**：49 项测试通过（22 单元、25 CLI 集成、2 示例），含随机 AST 的格式化/解析往返、`.k0c` 往返执行、逐字节异或扰动不 panic、全部 41 个错误码的触发与登记、10 个示例从源码和字节码两条路径执行、模块/ADT/错误处理/测试运行器回归、损坏字节码拒绝、嵌套/类型深度诊断与 CLI I/O 边界。`cargo clippy --all-targets -- -D warnings` 零告警。
 
 ## 已知限制与后续可做的事

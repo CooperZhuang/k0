@@ -5,51 +5,51 @@
   "tasks": [
     {
       "name": "t1_fib",
-      "k0_ms_median": 44.65,
-      "cpython_ms_median": 16.54,
-      "ratio_k0_over_cpython": 2.7
+      "k0_ms_median": 47.14,
+      "cpython_ms_median": 20.06,
+      "ratio_k0_over_cpython": 2.35
     },
     {
       "name": "t2_fizzbuzz",
-      "k0_ms_median": 2.57,
-      "cpython_ms_median": 11.51,
-      "ratio_k0_over_cpython": 0.22
-    },
-    {
-      "name": "t3_quicksort",
-      "k0_ms_median": 2.61,
-      "cpython_ms_median": 11.7,
-      "ratio_k0_over_cpython": 0.22
-    },
-    {
-      "name": "t4_wordcount",
-      "k0_ms_median": 2.59,
-      "cpython_ms_median": 11.69,
-      "ratio_k0_over_cpython": 0.22
-    },
-    {
-      "name": "t5_tail_sum",
-      "k0_ms_median": 206.76,
-      "cpython_ms_median": 40.37,
-      "ratio_k0_over_cpython": 5.12
-    },
-    {
-      "name": "t6_primes",
-      "k0_ms_median": 2.79,
-      "cpython_ms_median": 12.01,
+      "k0_ms_median": 3.29,
+      "cpython_ms_median": 14.09,
       "ratio_k0_over_cpython": 0.23
     },
     {
+      "name": "t3_quicksort",
+      "k0_ms_median": 3.49,
+      "cpython_ms_median": 14.11,
+      "ratio_k0_over_cpython": 0.25
+    },
+    {
+      "name": "t4_wordcount",
+      "k0_ms_median": 3.52,
+      "cpython_ms_median": 13.59,
+      "ratio_k0_over_cpython": 0.26
+    },
+    {
+      "name": "t5_tail_sum",
+      "k0_ms_median": 227.37,
+      "cpython_ms_median": 43.81,
+      "ratio_k0_over_cpython": 5.19
+    },
+    {
+      "name": "t6_primes",
+      "k0_ms_median": 3.6,
+      "cpython_ms_median": 14.6,
+      "ratio_k0_over_cpython": 0.25
+    },
+    {
       "name": "t7_compose",
-      "k0_ms_median": 2.67,
-      "cpython_ms_median": 11.99,
-      "ratio_k0_over_cpython": 0.22
+      "k0_ms_median": 3.57,
+      "cpython_ms_median": 14.38,
+      "ratio_k0_over_cpython": 0.25
     }
   ],
   "fib30": {
     "name": "fib(30) via eval/-c",
-    "k0_ms_median": 479.27,
-    "cpython_ms_median": 65.59,
-    "ratio_k0_over_cpython": 7.31
+    "k0_ms_median": 486.92,
+    "cpython_ms_median": 67.43,
+    "ratio_k0_over_cpython": 7.22
   }
 }

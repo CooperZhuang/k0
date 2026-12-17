@@ -1145,6 +1145,35 @@ fn adts_patterns_and_match_errors() {
         assert_eq!(o.code, 2, "src {src:?} stdout {:?}", o.stdout);
         assert_eq!(err_code(&o), *want, "src {src:?}");
     }
+    // Deep recursive ADT values must not overflow the Rust stack in Drop,
+    // show, or structural equality (all three use explicit work stacks).
+    let deep_nat = "type Nat=Z|S(Nat);let n=fold(\\a,x.S(a),Z,range(0,20000));";
+    let o = k0(&["eval", &format!("{deep_nat}0")]);
+    assert_eq!(o.code, 0, "deep drop stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "0\n");
+    let o = k0(&["eval", &format!("{deep_nat}slen(show(n))")]);
+    assert_eq!(o.code, 0, "deep show stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "60001\n");
+    let o = k0(&[
+        "eval",
+        &format!("{deep_nat}let m=fold(\\a,x.S(a),Z,range(0,20000));n==m"),
+    ]);
+    assert_eq!(o.code, 0, "deep eq stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "true\n");
+    let o = k0(&[
+        "eval",
+        &format!("{deep_nat}let m=fold(\\a,x.S(a),Z,range(0,19999));n==m"),
+    ]);
+    assert_eq!(o.code, 0, "deep neq stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "false\n");
+
+    // A local let may alias the monomorphic placeholder of a top-level
+    // recursive definition; that alias must not be generalized (polymorphic
+    // recursion must be rejected, not accepted and then rejected by the VM).
+    let o = k0(&["eval", "--json", "f(x)=let g=f;x==0?0:(g(0)?1:2);f(1)"]);
+    assert_eq!(o.code, 2, "stdout {:?}", o.stdout);
+    assert_eq!(err_code(&o), "E0202");
+
     // A constructor field list is bounded like function arguments; compiler
     // and validator share MAX_ARGC.
     let fields = (0..1025)

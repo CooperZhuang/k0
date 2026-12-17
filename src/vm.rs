@@ -53,6 +53,78 @@ pub struct Closure {
     pub captures: Rc<Vec<Value>>,
 }
 
+/// Deeply nested ADT values form Rc chains. The derived recursive `Drop` of
+/// `Vec<Value>` would overflow the host stack while releasing such a chain
+/// (e.g. a 20,000-deep `Nat` built by a fold), even when the program itself
+/// stayed within every VM budget. `AdtValue` releases unique containers with
+/// an explicit work stack; shared Rcs are merely decremented and the last
+/// owner performs the iterative teardown. Ordinary scalar `Value`s keep the
+/// compiler-generated default drop path.
+fn needs_deep_drop(kind: &ValueKind) -> bool {
+    match kind {
+        ValueKind::List(xs) => Rc::strong_count(xs) == 1,
+        ValueKind::Adt(a) => Rc::strong_count(a) == 1,
+        ValueKind::Closure(c) => Rc::strong_count(c) == 1 && Rc::strong_count(&c.captures) == 1,
+        _ => false,
+    }
+}
+
+fn queue_value_kind(mut value: Value, stack: &mut Vec<ValueKind>) {
+    let kind = std::mem::replace(&mut value.kind, ValueKind::Unit);
+    if needs_deep_drop(&kind) {
+        stack.push(kind);
+    }
+}
+
+fn drain_queued_kinds(mut stack: Vec<ValueKind>) {
+    while let Some(kind) = stack.pop() {
+        match kind {
+            ValueKind::List(rc) => {
+                if let Ok(mut xs) = Rc::try_unwrap(rc) {
+                    for value in xs.drain(..) {
+                        queue_value_kind(value, &mut stack);
+                    }
+                }
+            }
+            ValueKind::Adt(rc) => {
+                if let Ok(mut adt) = Rc::try_unwrap(rc) {
+                    for value in adt.fields.drain(..) {
+                        queue_value_kind(value, &mut stack);
+                    }
+                }
+            }
+            ValueKind::Closure(rc) => {
+                if let Ok(closure) = Rc::try_unwrap(rc)
+                    && let Ok(mut captures) = Rc::try_unwrap(closure.captures)
+                {
+                    for value in captures.drain(..) {
+                        queue_value_kind(value, &mut stack);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for AdtValue {
+    fn drop(&mut self) {
+        // Fast path: no unique container among the direct fields, so the
+        // normal field drop is already shallow and non-recursive.
+        if self.fields.is_empty() || !self.fields.iter().any(|v| needs_deep_drop(&v.kind)) {
+            return;
+        }
+        let mut stack = Vec::with_capacity(self.fields.len());
+        for mut value in self.fields.drain(..) {
+            let kind = std::mem::replace(&mut value.kind, ValueKind::Unit);
+            if needs_deep_drop(&kind) {
+                stack.push(kind);
+            }
+        }
+        drain_queued_kinds(stack);
+    }
+}
+
 impl Value {
     pub fn unit() -> Value {
         Value {
@@ -132,36 +204,57 @@ pub fn run(module: &Module, opts: RunOptions) -> Result<Value, Diag> {
 }
 
 /// Render a value in K0 literal-ish form. Fails for function-like values.
+/// Uses an explicit work stack so deeply nested ADT/list values do not recurse
+/// on the Rust call stack.
 pub fn show_value(v: &Value, ctors: &[CtorMeta]) -> Result<String, ()> {
-    match &v.kind {
-        ValueKind::Unit => Ok("()".to_string()),
-        ValueKind::Int(n) => Ok(n.to_string()),
-        ValueKind::Bool(b) => Ok(b.to_string()),
-        ValueKind::Str(s) => Ok(quote_str(s)),
-        ValueKind::List(xs) => {
-            let mut parts = Vec::with_capacity(xs.len());
-            for x in xs.iter() {
-                parts.push(show_value(x, ctors)?);
-            }
-            Ok(format!("[{}]", parts.join(", ")))
-        }
-        ValueKind::Adt(a) => {
-            let name = ctors
-                .get(a.ctor as usize)
-                .map(|c| c.name.as_str())
-                .ok_or(())?;
-            if a.fields.is_empty() {
-                Ok(name.to_string())
-            } else {
-                let mut parts = Vec::with_capacity(a.fields.len());
-                for x in &a.fields {
-                    parts.push(show_value(x, ctors)?);
-                }
-                Ok(format!("{name}({})", parts.join(", ")))
-            }
-        }
-        ValueKind::Closure(_) | ValueKind::Builtin(_) | ValueKind::Ctor(_) => Err(()),
+    enum Work<'a> {
+        Value(&'a Value),
+        Lit(&'static str),
     }
+    let mut out = String::new();
+    let mut stack = vec![Work::Value(v)];
+    while let Some(work) = stack.pop() {
+        match work {
+            Work::Lit(text) => out.push_str(text),
+            Work::Value(value) => match &value.kind {
+                ValueKind::Unit => out.push_str("()"),
+                ValueKind::Int(n) => out.push_str(&n.to_string()),
+                ValueKind::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+                ValueKind::Str(s) => out.push_str(&quote_str(s)),
+                ValueKind::List(xs) => {
+                    out.push('[');
+                    stack.push(Work::Lit("]"));
+                    for (i, x) in xs.iter().enumerate().rev() {
+                        stack.push(Work::Value(x));
+                        if i > 0 {
+                            stack.push(Work::Lit(", "));
+                        }
+                    }
+                }
+                ValueKind::Adt(a) => {
+                    let name = ctors
+                        .get(a.ctor as usize)
+                        .map(|c| c.name.as_str())
+                        .ok_or(())?;
+                    out.push_str(name);
+                    if !a.fields.is_empty() {
+                        out.push('(');
+                        stack.push(Work::Lit(")"));
+                        for (i, x) in a.fields.iter().enumerate().rev() {
+                            stack.push(Work::Value(x));
+                            if i > 0 {
+                                stack.push(Work::Lit(", "));
+                            }
+                        }
+                    }
+                }
+                ValueKind::Closure(_) | ValueKind::Builtin(_) | ValueKind::Ctor(_) => {
+                    return Err(());
+                }
+            },
+        }
+    }
+    Ok(out)
 }
 
 fn value_type_name(v: &Value) -> &'static str {
@@ -243,45 +336,41 @@ fn want_list(v: Value, what: &str, loc: Span) -> Result<Rc<Vec<Value>>, Diag> {
 }
 
 fn values_equal(a: &Value, b: &Value, loc: Span) -> Result<bool, Diag> {
-    match (&a.kind, &b.kind) {
-        (ValueKind::Unit, ValueKind::Unit) => Ok(true),
-        (ValueKind::Int(x), ValueKind::Int(y)) => Ok(x == y),
-        (ValueKind::Bool(x), ValueKind::Bool(y)) => Ok(x == y),
-        (ValueKind::Str(x), ValueKind::Str(y)) => Ok(x == y),
-        (ValueKind::List(xs), ValueKind::List(ys)) => {
-            if xs.len() != ys.len() {
-                return Ok(false);
-            }
-            for (x, y) in xs.iter().zip(ys.iter()) {
-                if !values_equal(x, y, loc)? {
+    let mut stack: Vec<(&Value, &Value)> = vec![(a, b)];
+    while let Some((a, b)) = stack.pop() {
+        match (&a.kind, &b.kind) {
+            (ValueKind::Unit, ValueKind::Unit) => {}
+            (ValueKind::Int(x), ValueKind::Int(y)) if x == y => {}
+            (ValueKind::Bool(x), ValueKind::Bool(y)) if x == y => {}
+            (ValueKind::Str(x), ValueKind::Str(y)) if x == y => {}
+            (ValueKind::List(xs), ValueKind::List(ys)) => {
+                if xs.len() != ys.len() {
                     return Ok(false);
                 }
+                stack.extend(xs.iter().zip(ys.iter()));
             }
-            Ok(true)
-        }
-        (ValueKind::Adt(x), ValueKind::Adt(y)) => {
-            if x.ctor != y.ctor || x.fields.len() != y.fields.len() {
-                return Ok(false);
-            }
-            for (a, b) in x.fields.iter().zip(y.fields.iter()) {
-                if !values_equal(a, b, loc)? {
+            (ValueKind::Adt(x), ValueKind::Adt(y)) => {
+                if x.ctor != y.ctor || x.fields.len() != y.fields.len() {
                     return Ok(false);
                 }
+                stack.extend(x.fields.iter().zip(y.fields.iter()));
             }
-            Ok(true)
+            (ValueKind::Closure(_), _)
+            | (ValueKind::Builtin(_), _)
+            | (ValueKind::Ctor(_), _)
+            | (_, ValueKind::Closure(_))
+            | (_, ValueKind::Builtin(_))
+            | (_, ValueKind::Ctor(_)) => {
+                return Err(Diag::new(
+                    "E0407",
+                    "function values cannot be compared with `==` or `!=`",
+                    loc,
+                ));
+            }
+            _ => return Ok(false),
         }
-        (ValueKind::Closure(_), _)
-        | (ValueKind::Builtin(_), _)
-        | (ValueKind::Ctor(_), _)
-        | (_, ValueKind::Closure(_))
-        | (_, ValueKind::Builtin(_))
-        | (_, ValueKind::Ctor(_)) => Err(Diag::new(
-            "E0407",
-            "function values cannot be compared with `==` or `!=`",
-            loc,
-        )),
-        _ => Ok(false),
     }
+    Ok(true)
 }
 
 fn eval_binop(op: Op, a: Value, b: Value, loc: Span) -> Result<Value, Diag> {

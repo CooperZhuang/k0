@@ -99,6 +99,11 @@ struct Infer {
     next_var: u32,
     scopes: Vec<HashMap<String, Scheme>>,
     globals: HashMap<String, Scheme>,
+    /// Monomorphic placeholders of top-level definitions currently being
+    /// inferred. A local `let` inside the body may alias the recursive name
+    /// before the placeholder is generalized, so these variables must count
+    /// as free in the current environment and must not be quantified.
+    open_globals: Vec<Ty>,
     ctor_schemes: HashMap<String, Scheme>,
     layout: Layout,
     defs: Vec<(String, String)>,
@@ -111,6 +116,7 @@ impl Infer {
             next_var: 0,
             scopes: Vec::new(),
             globals: HashMap::new(),
+            open_globals: Vec::new(),
             ctor_schemes,
             layout,
             defs: Vec::new(),
@@ -293,13 +299,16 @@ impl Infer {
                 self.collect_env_scheme_free_vars(s, &mut env_vars);
             }
         }
-        // Top-level schemes are closed by induction: each definition is
-        // generalized with an empty local scope against previous (closed)
-        // globals, and its own placeholder is removed before generalizing.
-        // Walking every global here would be quadratic for chains of
-        // definitions whose inferred types grow (p1=[p0], p2=[p1], ...);
-        // only lambda parameters and outer `let` schemes can contribute free
-        // variables. If globals ever gain free variables, revisit this.
+        // The recursive placeholder of the top-level definition currently
+        // being inferred is still in `globals` as a monomorphic scheme.
+        // `let g=f` inside that body can generalize `g`'s inferred type, so
+        // variables shared with the open placeholder must stay monomorphic
+        // here. Previous top-level schemes are closed and need not be walked
+        // (doing so would be quadratic for growing inferred types).
+        for ty in &self.open_globals {
+            let resolved = self.deep(ty);
+            collect_ty_vars(&resolved, &mut env_vars);
+        }
         let mut ty_vars = HashSet::new();
         collect_ty_vars(&ty, &mut ty_vars);
         let mut vars: Vec<u32> = ty_vars.difference(&env_vars).copied().collect();
@@ -396,21 +405,25 @@ impl Infer {
         let tv = self.fresh();
         self.globals
             .insert(name.to_string(), Scheme::mono(tv.clone()));
+        self.open_globals.push(tv.clone());
         let inferred = self.infer_expr(expr);
         let ty = match inferred {
             Ok(t) => t,
             Err(e) => {
                 self.globals.remove(name);
+                self.open_globals.pop();
                 return Err(e);
             }
         };
         if let Err(e) = self.unify(&tv, &ty) {
             self.globals.remove(name);
+            self.open_globals.pop();
             return Err(self.diag_from_unify(e, expr.span, &format!("definition `{name}`")));
         }
         let final_ty = self.deep(&tv);
         if type_depth_exceeds(&final_ty, MAX_TYPE_DEPTH) {
             self.globals.remove(name);
+            self.open_globals.pop();
             return Err(Diag::new(
                 "E0301",
                 format!(
@@ -420,6 +433,7 @@ impl Infer {
             ));
         }
         self.globals.remove(name);
+        self.open_globals.pop();
         let scheme = self.generalize(&final_ty);
         self.defs
             .push((name.to_string(), scheme_to_string(&scheme)));
