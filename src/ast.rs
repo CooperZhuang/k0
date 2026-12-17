@@ -170,6 +170,9 @@ pub enum Item {
     /// `use "path"` — resolved and removed by the module loader before type checking.
     Use {
         path: String,
+        /// `use "path" as alias;` — when set, the target's names are exposed
+        /// under `alias.name` instead of being flattened unqualified.
+        alias: Option<String>,
         span: Span,
     },
     Type(TypeDecl),
@@ -354,7 +357,18 @@ pub fn items_eq(a: &[Item], b: &[Item]) -> bool {
                 },
             ) => n1 == n2 && expr_eq(e1, e2),
             (Item::Expr(e1), Item::Expr(e2)) => expr_eq(e1, e2),
-            (Item::Use { path: p1, .. }, Item::Use { path: p2, .. }) => p1 == p2,
+            (
+                Item::Use {
+                    path: p1,
+                    alias: a1,
+                    ..
+                },
+                Item::Use {
+                    path: p2,
+                    alias: a2,
+                    ..
+                },
+            ) => p1 == p2 && a1 == a2,
             _ => false,
         })
 }

@@ -1,4 +1,5 @@
 mod adt;
+mod aot;
 mod ast;
 mod builtins;
 mod bytecode;
@@ -75,6 +76,7 @@ fn dispatch(args: &[String]) -> i32 {
         "test" => cmd_test(rest),
         "fmt" | "format" => cmd_fmt(rest),
         "compile" | "build" => cmd_compile(rest),
+        "aot" => cmd_aot(rest),
         "dis" | "disasm" => cmd_dis(rest),
         "spec" => cmd_spec(rest),
         "explain" => cmd_explain(rest),
@@ -105,6 +107,7 @@ k0 types <FILE.k0>\n  \
 k0 test [--json] [--filter S] [--max-steps N] [--max-depth N] <FILE_OR_DIR>...\n  \
 k0 fmt [-w] <FILE.k0>\n  \
 k0 compile [-o OUT.k0c] <FILE.k0>\n  \
+  k0 aot [-o OUT.c] <FILE.k0>      (experimental pure-numeric C backend)\n  \
 k0 dis <FILE.k0|FILE.k0c>\n  \
 k0 spec [--json]\n  \
 k0 explain [CODE]\n  \
@@ -697,6 +700,64 @@ fn cmd_compile(rest: &[String]) -> i32 {
     });
     let bytes = module.serialize();
     if let Err(e) = std::fs::write(&out, &bytes) {
+        eprintln!("k0: cannot write `{out}`: {e}");
+        return 2;
+    }
+    println!("{out}");
+    0
+}
+
+fn cmd_aot(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    let mut out: Option<String> = None;
+    let mut file: Option<String> = None;
+    let mut i = 0usize;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "-o" || a == "--output" {
+            i += 1;
+            let Some(v) = rest.get(i) else {
+                return usage_error("aot: -o needs a path");
+            };
+            out = Some(v.clone());
+        } else if let Some(v) = a.strip_prefix("-o") {
+            if v.is_empty() {
+                return usage_error("aot: -o needs a path");
+            }
+            out = Some(v.to_string());
+        } else if a.starts_with('-') && a != "-" {
+            return usage_error(&format!("aot: unknown option `{a}`"));
+        } else if file.is_some() {
+            return usage_error("aot: expected exactly one input file");
+        } else {
+            file = Some(a.clone());
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        return usage_error("aot: missing <FILE.k0>");
+    };
+    let text = match read_source_file(&file, false) {
+        Ok(t) => t,
+        Err(c) => return c,
+    };
+    let loaded = match modules::load(&file, &text) {
+        Ok(l) => l,
+        Err(e) => return report_error(&e.diag, Some(&e.source), false, 2),
+    };
+    let c_text = match aot::emit_c(&loaded.program) {
+        Ok(c) => c,
+        Err(d) => return report_error(&d, Some(&loaded.source), false, 2),
+    };
+    let out = out.unwrap_or_else(|| {
+        let mut p = PathBuf::from(&file);
+        p.set_extension("c");
+        p.to_string_lossy().to_string()
+    });
+    if let Err(e) = std::fs::write(&out, c_text) {
         eprintln!("k0: cannot write `{out}`: {e}");
         return 2;
     }

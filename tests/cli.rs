@@ -1271,6 +1271,48 @@ fn adts_patterns_and_match_errors() {
 }
 
 #[test]
+fn aot_numeric_subset_prototype() {
+    let t = Tmp::new();
+    let src = t.file("fib.k0", "fib(n)=n<2?n:fib(n-1)+fib(n-2);fib(12)\n");
+    let cf = t.path("fib.c");
+    let o = k0(&["aot", "-o", &cf, &src]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    let c = fs::read_to_string(&cf).unwrap();
+    assert!(c.contains("static int64_t k0_fib"), "{}", c);
+    assert!(c.contains("int main(void)"));
+    assert!(c.contains("k0_add("));
+
+    for bad in ["print(\"hi\")\n", "[1]\n", "type T=A;1\n"] {
+        let f = t.file("unsupported.k0", bad);
+        let o = k0(&["aot", &f]);
+        assert_eq!(o.code, 2, "source {bad:?}");
+        assert!(o.stderr.contains("E0504"), "{}", o.stderr);
+    }
+
+    // Compile/run the generated C when a host C compiler is available. This
+    // exercises the generated code on macOS/Linux CI; Windows may skip.
+    if Command::new("cc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let exe = t.path("fib_exe");
+        let cc = Command::new("cc")
+            .args(["-O2", "-o", exe.as_str(), cf.as_str()])
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "cc failed: {}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let out = Command::new(&exe).output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "144\n");
+    }
+}
+
+#[test]
 fn fallible_builtins_and_system_helpers() {
     let cases: &[(&str, &str)] = &[
         ("match tryToInt(\"42\"){Ok(n)=>n+1;Err(e)=>0}", "43\n"),
@@ -1329,6 +1371,101 @@ fn fallible_builtins_and_system_helpers() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "\"none\"\n");
+}
+
+#[test]
+fn module_namespaces_and_qualified_names() {
+    let t = Tmp::new();
+    let lib = t.file(
+        "lib.k0",
+        "foo(x)=x+1;\ntype Color=Red|Green;\npick(c)=match c{Red=>1;Green=>2};\n",
+    );
+    let _ = lib;
+    let main = t.file(
+        "main.k0",
+        "use \"lib.k0\" as L;\nprint(L.foo(4));\nprint(L.pick(L.Green));\nsame(c)=match c{L.Red=>true;L.Green=>false};\nprint(show(same(L.Red)));\n",
+    );
+    let o = k0(&["run", &main]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "5\n2\ntrue\n");
+    // fmt must print qualified names as `.` and remain runnable.
+    let f = k0(&["fmt", &main]);
+    assert_eq!(f.code, 0, "stderr {:?}", f.stderr);
+    assert!(f.stdout.contains("L.foo("), "{}", f.stdout);
+    let formatted = t.file("main_fmt.k0", &f.stdout);
+    let o = k0(&["run", &formatted]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "5\n2\ntrue\n");
+    let f2 = k0(&["fmt", &formatted]);
+    assert_eq!(
+        f2.stdout, f.stdout,
+        "fmt is not idempotent for qualified names"
+    );
+
+    // Alias imports hide unqualified names.
+    let unq = t.file("unq.k0", "use \"lib.k0\" as L;\nfoo(1)\n");
+    let o = k0(&["check", "--json", &unq]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0201");
+
+    // Flat import + alias import of the same module can coexist.
+    let both = t.file(
+        "both.k0",
+        "use \"lib.k0\";\nuse \"lib.k0\" as L;\nprint(foo(1)+L.foo(2))\n",
+    );
+    let o = k0(&["run", &both]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "5\n");
+
+    // A flat dependency inside a namespaced module is prefixed too.
+    t.file("b.k0", "bfun(x)=x*2;\n");
+    t.file("a.k0", "use \"b.k0\";\nafun(x)=bfun(x)+1;\n");
+    let top = t.file(
+        "top.k0",
+        "use \"a.k0\" as A;\nprint(A.afun(3));\nprint(A.bfun(4))\n",
+    );
+    let o = k0(&["run", &top]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "7\n8\n");
+
+    // Nested aliases compose (`A.B.bfun`).
+    t.file("a2.k0", "use \"b.k0\" as B;\na2(x)=B.bfun(x)+10\n");
+    let top2 = t.file(
+        "top2.k0",
+        "use \"a2.k0\" as A;\nprint(A.a2(1));\nprint(A.B.bfun(3))\n",
+    );
+    let o = k0(&["run", &top2]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "12\n6\n");
+
+    // Qualified type names and constructors in declarations and patterns.
+    let types = t.file(
+        "types.k0",
+        "use \"lib.k0\" as L;\ntype Box=Box(L.Color);\nboxed(c)=Box(c);\nunwrap(b)=match b{Box(L.Red)=>\"r\";Box(L.Green)=>\"g\"};\nunwrap(boxed(L.Green))\n",
+    );
+    let o = k0(&["run", &types]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "\"g\"\n");
+
+    // Alias collisions for different modules are rejected with a span.
+    t.file("other.k0", "foo(x)=x;\n");
+    let conflict = t.file(
+        "conflict.k0",
+        "use \"lib.k0\" as L;\nuse \"other.k0\" as L;\nL.foo(1)\n",
+    );
+    let o = k0(&["check", "--json", &conflict]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0206");
+    assert!(o.stdout.contains("namespace alias"), "{}", o.stdout);
+
+    // Embedded std modules can be namespaced too.
+    let stdns = t.file(
+        "stdns.k0",
+        "use \"std/map\" as M;\nM.mapSize(M.mapPut(M.emptyMap,\"a\",1))\n",
+    );
+    let o = k0(&["run", &stdns]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "1\n");
 }
 
 #[test]
@@ -1663,7 +1800,7 @@ fn spec_is_complete_and_json_is_machine_readable() {
     let o = k0(&["spec", "--json"]);
     assert_eq!(o.code, 0, "stderr {}", o.stderr);
     let j = json_out(&o);
-    assert_eq!(j.get("version").and_then(J::str), Some("0.3.0"));
+    assert_eq!(j.get("version").and_then(J::str), Some("0.3.1"));
     let grammar = j.get("grammar").and_then(J::str).unwrap();
     assert!(grammar.contains("program  ="));
     assert!(grammar.contains("lambda   ="));
@@ -1776,7 +1913,7 @@ fn explain_and_error_registry_cover_each_other() {
         .filter(|c| c.starts_with('E'))
         .collect();
     assert!(listed.contains(&"E0202"));
-    assert_eq!(listed.len(), 41);
+    assert_eq!(listed.len(), 42);
     let o = k0(&["explain", "E9999"]);
     assert_eq!(o.code, 2);
 

@@ -179,10 +179,24 @@ impl Parser {
             let kw = self.bump();
             return match self.tok().clone() {
                 Tok::Str(path) => {
-                    let end = self.span().end;
+                    let mut end = self.span().end;
                     self.bump();
+                    let mut alias = None;
+                    if self.eat(&Tok::As).is_some() {
+                        let (name, nspan) = self.expect_ident("namespace alias after `as`")?;
+                        if name == "_" {
+                            return Err(Diag::new(
+                                "E0207",
+                                "namespace alias `_` is not allowed",
+                                nspan,
+                            ));
+                        }
+                        end = nspan.end;
+                        alias = Some(name);
+                    }
                     Ok(Item::Use {
                         path,
+                        alias,
                         span: Span::new(kw.span.start, end),
                     })
                 }
@@ -491,8 +505,15 @@ impl Parser {
                     span: Span::new(span.start, rp.span.end),
                 })
             }
-            Tok::Ident(name) => {
+            Tok::Ident(mut name) => {
                 self.bump();
+                let mut name_end = span.end;
+                while self.eat(&Tok::Dot).is_some() {
+                    let (part, pspan) = self.expect_ident("type name after `.`")?;
+                    name.push('.');
+                    name.push_str(&part);
+                    name_end = pspan.end;
+                }
                 let mut args = Vec::new();
                 let end = if self.eat(&Tok::LParen).is_some() {
                     if matches!(self.tok(), Tok::RParen) {
@@ -509,7 +530,7 @@ impl Parser {
                         .span
                         .end
                 } else {
-                    span.end
+                    name_end
                 };
                 Ok(TypeExpr {
                     kind: TypeExprKind::Named(name, args),
@@ -652,8 +673,15 @@ impl Parser {
                     span: Span::new(span.start, rb.span.end),
                 })
             }
-            Tok::Ident(name) => {
+            Tok::Ident(mut name) => {
                 self.bump();
+                let mut name_end = span.end;
+                while self.eat(&Tok::Dot).is_some() {
+                    let (part, pspan) = self.expect_ident("constructor name after `.`")?;
+                    name.push('.');
+                    name.push_str(&part);
+                    name_end = pspan.end;
+                }
                 if self.eat(&Tok::LParen).is_some() {
                     if matches!(self.tok(), Tok::RParen) {
                         return Err(self.expected("pattern inside `(`"));
@@ -677,7 +705,10 @@ impl Parser {
                     } else {
                         PatternKind::Name(name)
                     };
-                    Ok(Pattern { kind, span })
+                    Ok(Pattern {
+                        kind,
+                        span: Span::new(span.start, name_end),
+                    })
                 }
             }
             _ => Err(self.expected("a pattern")),
@@ -716,11 +747,18 @@ impl Parser {
                     span,
                 })
             }
-            Tok::Ident(name) => {
+            Tok::Ident(mut name) => {
+                let mut end = span.end;
                 self.bump();
+                while self.eat(&Tok::Dot).is_some() {
+                    let (part, pspan) = self.expect_ident("name after `.`")?;
+                    name.push('.');
+                    name.push_str(&part);
+                    end = pspan.end;
+                }
                 Ok(Expr {
                     kind: ExprKind::Var(name),
-                    span,
+                    span: Span::new(span.start, end),
                 })
             }
             Tok::LParen => {

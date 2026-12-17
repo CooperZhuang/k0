@@ -1,6 +1,6 @@
 # 实测结果
 
-环境：macOS 27.3 / arm64 / Apple M2 Max；下表性能与 token 数字采集于 K0 0.2.0（release），0.3 未重新采集完整性能表；CPython 3.14.5。0.3 正确性为 53 项测试（24 单元、27 CLI、2 示例），新增 JSON/字符串/目录内建、std/map、守卫/列表模式与 test JSON；详见 README 与 CHANGELOG。原始数据：[`results.json`](results.json)（源码 token）、[`runtime_results.json`](runtime_results.json)（K0 vs CPython）、[`perf_results.json`](perf_results.json)（优化前后）；优化说明见 [`OPTIMIZATION.md`](OPTIMIZATION.md)。
+环境：macOS 27.3 / arm64 / Apple M2 Max；下表性能与 token 数字采集于 K0 0.2.0（release），0.3 未重新采集完整性能表；CPython 3.14.5。0.3.1 正确性为 55 项测试（24 单元、29 CLI、2 示例）；AOT 原型结果另见 [`aot_results.json`](aot_results.json)，新增 JSON/字符串/目录内建、std/map、守卫/列表模式与 test JSON；详见 README 与 CHANGELOG。原始数据：[`results.json`](results.json)（源码 token）、[`runtime_results.json`](runtime_results.json)（K0 vs CPython）、[`perf_results.json`](perf_results.json)（优化前后）；优化说明见 [`OPTIMIZATION.md`](OPTIMIZATION.md)。
 
 ## 源码 token
 

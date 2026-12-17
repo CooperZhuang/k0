@@ -14,10 +14,11 @@ pub const GRAMMAR: &str = r#"program  = [ item { ";" item } [ ";" ] ]
 item     = use_item | type_decl | IDENT "=" expr
          | IDENT "(" IDENT { "," IDENT } ")" "=" expr
          | expr
-use_item = "use" STRING
+use_item = "use" STRING [ "as" IDENT ]
 type_decl= "type" IDENT [ "(" IDENT { "," IDENT } ")" ] "=" variant { "|" variant }
 variant  = IDENT [ "(" type_expr { "," type_expr } ")" ]
-type_expr= IDENT [ "(" type_expr { "," type_expr } ")" ] | "[" type_expr "]" | "()"
+type_expr= qname [ "(" type_expr { "," type_expr } ")" ] | "[" type_expr "]" | "()"
+qname    = IDENT { "." IDENT }
 expr     = ternary
 ternary  = or [ "?" expr ":" expr ]
 or       = and { "||" and }
@@ -28,23 +29,24 @@ add      = mul { ( "+" | "-" | "++" ) mul }
 mul      = unary { ( "*" | "/" | "%" ) unary }
 unary    = ( "-" | "!" ) unary | postfix
 postfix  = primary { "(" [ expr { "," expr } ] ")" }
-primary  = INT | STRING | "true" | "false" | IDENT | "()" | block | "[" [ expr { "," expr } ] "]" | lambda | let | match
+primary  = INT | STRING | "true" | "false" | qname | "()" | block | "[" [ expr { "," expr } ] "]" | lambda | let | match
 block    = "(" expr { ";" expr } [ ";" ] ")"
 lambda   = "\" IDENT { "," IDENT } "." expr
 let      = "let" IDENT "=" expr ";" expr
 match    = "match" expr "{" arm { ";" arm } [ ";" ] "}"
 arm      = pattern { "|" pattern } [ "when" expr ] "=>" expr
-pattern  = "_" | IDENT | INT | STRING | "true" | "false" | "()" | IDENT "(" pattern { "," pattern } ")" | "[" [ pattern { "," pattern } ] "]"
+pattern  = "_" | qname | INT | STRING | "true" | "false" | "()" | qname "(" pattern { "," pattern } ")" | "[" [ pattern { "," pattern } ] "]"
 "#;
 
-pub const SOURCE_NOTES: &str = "Source is UTF-8. ASCII whitespace and newlines are insignificant; `#` starts a comment to end of line. `;` separates top-level items, arms and let values. Top-level `use \"path\";` imports another module (resolved relative to the importing file, optional `.k0` suffix; paths starting `std/` name embedded modules). Imports are flattened without namespaces; each module is loaded once and cycles are errors. `(a;b;c)` is a block: evaluate left to right, discard all but the last value, yield the last. All binary and call operators are left-associative. A lambda or let body extends as far right as possible; parenthesize it when used as an operand. Integer literals are decimal digits that fit in i64; there are no float literals. Strings use double quotes, escapes \\n \\r \\t \\0 \\\\ \\\" and \\u{HEX}; raw newlines inside strings are allowed.";
+pub const SOURCE_NOTES: &str = "Source is UTF-8. ASCII whitespace and newlines are insignificant; `#` starts a comment to end of line. `;` separates top-level items, arms and let values. Top-level `use \"path\";` imports another module (resolved relative to the importing file, optional `.k0` suffix; paths starting `std/` name embedded modules). Plain `use` flattens names unqualified; `use \"path\" as Ns;` exposes that module's flattened scope as qualified `Ns.name` and hides its unqualified names. Qualified names compose across nested aliases (`Ns.Sub.name`); each source module is loaded once, while namespaced copies are generated per alias and cycles are errors. There is no privacy/export marker yet. `(a;b;c)` is a block: evaluate left to right, discard all but the last value, yield the last. All binary and call operators are left-associative. A lambda or let body extends as far right as possible; parenthesize it when used as an operand. Integer literals are decimal digits that fit in i64; there are no float literals. Strings use double quotes, escapes \\n \\r \\t \\0 \\\\ \\\" and \\u{HEX}; raw newlines inside strings are allowed.";
 
-pub const TYPE_NOTES: &str = "Int = signed 64-bit integer. Bool = true/false. Str = immutable Unicode text. [T] = list. (T1,...,Tn) -> R = n-ary function (no currying, no partial application). () = Unit. A named ADT is declared at top level as `type Name(a,...) = Variant(fields) | ...`; constructors are values and patterns, and may be used as first-class functions when they take fields. The prelude defines `Option(a) = Some(a) | None`, `Result(a,e) = Ok(a) | Err(e)`, and the JSON data type `Json = JNull | JBool(Bool) | JNum(Int) | JStr(Str) | JArr([Json]) | JObj([JField])` with `JField = JField(Str, Json)`. Types are inferred with Hindley-Milner let-polymorphism; type declarations have implicitly quantified parameters and source has no type annotations on values. Top-level definitions are checked in order, may call themselves, and cannot see later definitions. Local let bindings and lambda parameters may shadow; top-level values, builtins and constructor names share one namespace and cannot be redefined. Types live in a separate namespace.";
+pub const TYPE_NOTES: &str = "Int = signed 64-bit integer. Bool = true/false. Str = immutable Unicode text. [T] = list. (T1,...,Tn) -> R = n-ary function (no currying, no partial application). () = Unit. A named ADT is declared at top level as `type Name(a,...) = Variant(fields) | ...`; constructors are values and patterns, and may be used as first-class functions when they take fields. A plain `use` makes the target's names visible unqualified; `use \"path\" as Ns;` makes them visible only as `Ns.name` (types too, e.g. `Ns.Color` in a type declaration). The prelude defines `Option(a) = Some(a) | None`, `Result(a,e) = Ok(a) | Err(e)`, and the JSON data type `Json = JNull | JBool(Bool) | JNum(Int) | JStr(Str) | JArr([Json]) | JObj([JField])` with `JField = JField(Str, Json)`. Types are inferred with Hindley-Milner let-polymorphism; type declarations have implicitly quantified parameters and source has no type annotations on values. Top-level definitions are checked in order, may call themselves, and cannot see later definitions. Local let bindings and lambda parameters may shadow; top-level values, builtins and constructor names share one namespace and cannot be redefined. Types live in a separate namespace.";
 
 pub const SEMANTICS_NOTES: &[&str] = &[
     "Everything is an expression. `c?a:b` evaluates only the selected branch; && and || short-circuit.",
     "Values (lists, strings, closures, ADT values) are immutable. Lambdas capture free variables by value.",
     "Top-level definitions execute in source order; lambdas become closures. Type declarations and `use` items produce no runtime value. If the last item is an expression, its value is the module result, printed by `k0 run` unless it is (). Otherwise the result is ().",
+    "Modules: `use \"path\";` inserts the target's flattened definitions unqualified; `use \"path\" as Ns;` inserts renamed copies reachable only through qualified identifiers `Ns.name` (patterns/types too, nested aliases compose as `Ns.Sub.name`). A namespace exposes every name visible in the target's flattened scope (its own definitions and imports); there is still no private export marker. A module body is loaded once but may have multiple namespaced copies. Alias collisions (same alias pointing at different modules in one flattened scope) are E0206.",
     "`let x=v;e` evaluates v once, binds x (not recursively), then evaluates e.",
     "`(a;b;c)` is a block: each expression runs left to right and only the last value is kept. A let body is one expression, so write `let x=...;(step1;step2;result)` when the binding is needed by several steps. A block in tail position passes the tail position to its last expression.",
     "Tail calls in a function body (including through ?: branches and the final position of let, &&, ||) reuse the current frame: use them for loops.",
@@ -256,6 +258,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         code: "E0503",
         title: "malformed bytecode",
         detail: "The .k0c structure failed validation: truncated data, bad counts, unknown opcodes, out-of-range indices or jumps, bad locations, or trailing bytes. Recompile from source; do not edit binary artifacts.",
+    },
+    ErrorDoc {
+        code: "E0504",
+        title: "unsupported AOT subset",
+        detail: "`k0 aot` is an experimental AOT-to-C prototype for the pure numeric subset only: top-level function definitions, Int/Bool parameters, Int/Bool literals, direct top-level calls, arithmetic/comparison/boolean operators, unary -/!, ?: and a final Int expression. Lists, strings, ADTs, match, let, closures, modules, builtins and tail calls other than self-tail-calls are rejected rather than silently compiled.",
     },
     ErrorDoc {
         code: "E0601",

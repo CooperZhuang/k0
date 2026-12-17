@@ -1,6 +1,6 @@
-# K0 语言规范 0.3.0
+# K0 语言规范 0.3.1
 
-本文描述当前实现（`k0 0.3.0`，字节码版本 4）。`k0 spec` 输出英文紧凑规范，`k0 spec --json` 输出机读版；两者与本文应保持一致。K0 是玩票项目，本规范描述当前行为，不承诺跨版本兼容。
+本文描述当前实现（`k0 0.3.1`，字节码版本 4）。`k0 spec` 输出英文紧凑规范，`k0 spec --json` 输出机读版；两者与本文应保持一致。K0 是玩票项目，本规范描述当前行为，不承诺跨版本兼容。
 
 ## 1. 源文件与词法
 
@@ -8,7 +8,7 @@
 
 - 空白：ASCII 空白与换行。**换行只是空白，不是条目分隔符。**
 - 注释：`#` 到行尾（或文件末尾）。
-- 标识符：`[A-Za-z_][A-Za-z0-9_]*`，区分大小写。关键字：`let`、`true`、`false`、`use`、`type`、`match`、`when`。
+- 标识符：`[A-Za-z_][A-Za-z0-9_]*`，区分大小写。关键字：`let`、`true`、`false`、`use`、`as`、`type`、`match`、`when`。
 - 整数：十进制数字 `[0-9]+`，必须能放进有符号 64 位整数。没有正负号（`-1` 是一元 `-` 加 `1`）、没有浮点字面量、没有进制前缀；数字后紧跟字母/数字/下划线，或 `数字.数字`，都是 `E0004`。
 - 字符串：双引号包裹。转义只有 `\n` `\r` `\t` `\0` `\\` `\"` `\u{HEX}`（1–6 个十六进制数字，必须是合法 Unicode 标量值）。原始字符（含换行）可出现在字符串里。未闭合字符串 `E0002`，非法转义 `E0003`。
 - 运算符与标点：
@@ -26,12 +26,13 @@ item     = use_item | type_decl
          | IDENT "=" expr
          | IDENT "(" IDENT { "," IDENT } ")" "=" expr
          | expr ;
-use_item = "use" STRING ;
+use_item = "use" STRING [ "as" IDENT ] ;
 type_decl= "type" IDENT [ "(" IDENT { "," IDENT } ")" ] "="
            variant { "|" variant } ;
 variant  = IDENT [ "(" type_expr { "," type_expr } ")" ] ;
-type_expr= IDENT [ "(" type_expr { "," type_expr } ")" ]
+type_expr= qname [ "(" type_expr { "," type_expr } ")" ]
          | "[" type_expr "]" | "()" ;
+qname    = IDENT { "." IDENT } ;
 expr     = ternary ;
 ternary  = or [ "?" expr ":" expr ] ;
 or       = and { "||" and } ;
@@ -42,15 +43,15 @@ add      = mul { ( "+" | "-" | "++" ) mul } ;
 mul      = unary { ( "*" | "/" | "%" ) unary } ;
 unary    = ( "-" | "!" ) unary | postfix ;
 postfix  = primary { "(" [ expr { "," expr } ] ")" } ;
-primary  = INT | STRING | "true" | "false" | IDENT | "()" | block
+primary  = INT | STRING | "true" | "false" | qname | "()" | block
          | "[" [ expr { "," expr } ] "]" | lambda | let | match ;
 block    = "(" expr { ";" expr } [ ";" ] ")" ;
 lambda   = "\" IDENT { "," IDENT } "." expr ;
 let      = "let" IDENT "=" expr ";" expr ;
 match    = "match" expr "{" arm { ";" arm } [ ";" ] "}" ;
 arm      = pattern { "|" pattern } [ "when" expr ] "=>" expr ;
-pattern  = "_" | IDENT | INT | STRING | "true" | "false" | "()"
-         | IDENT "(" pattern { "," pattern } ")"
+pattern  = "_" | qname | INT | STRING | "true" | "false" | "()"
+         | qname "(" pattern { "," pattern } ")"
          | "[" [ pattern { "," pattern } ] "]" ;
 ```
 
@@ -77,10 +78,11 @@ pattern  = "_" | IDENT | INT | STRING | "true" | "false" | "()"
 
 ## 3. 模块、名字与作用域
 
+- `use "path" as Ns;` 是命名空间导入：目标模块的扁平作用域只通过限定名 `Ns.name` 可见（不带 `Ns.` 的同名访问报 `E0201`）；点号可组合嵌套别名（`Ns.Sub.name`），可用于值、构造器模式与 `type` 字段中的类型名。它不会复制源文件，但会按别名生成一份改名后的定义；同一别名在展开后指向不同模块报 `E0206`。**没有私有导出标记**：命名空间仍暴露目标模块通过自身 `use` 能看到的全部名字。`k0 fmt` 保留 `Ns.name` 形式，`k0 types` 可能显示限定后的类型名。
 - 顶层 `use "path";` 由加载器在类型检查前处理。路径不以 `std/` 开头时，相对**当前导入文件所在目录**解析；先按原路径找，找不到且路径不以 `.k0` 结尾时再尝试追加 `.k0`。路径可包含 `../`，绝对路径也合法；文件必须是可读 UTF-8，否则 `E0601`。
 - 路径以 `std/` 开头时查编译器内嵌模块表（0.3 内置 `std/list`、`std/str`、`std/test`、`std/map`、`std/path`、`std/option`、`std/result`、`std/json`；`std/list.k0` 这类 `.k0` 后缀写法也可用）。未知名字 `E0604`；`std/` 永远不读文件系统。
 - 每个规范路径的模块只加载一次（去重）；正在加载的活动栈上再次遇到同一模块是循环 `E0602`；嵌套超过 64 层 `E0603`。
-- 导入扁平化：一个模块的全部 `use` 先按出现顺序展开（每个导入模块的条目递归地放在前面），随后才是该模块自己的非 `use` 条目。`use` 不产生运行时值。导入名字直接进入当前全局作用域，没有别名、命名空间或私有导出；两个模块定义同名顶层值/构造器时类型检查报 `E0206`。
+- 导入扁平化：一个模块的全部 `use` 先按出现顺序展开（每个导入模块的条目递归地放在前面），随后才是该模块自己的非 `use` 条目。`use` 不产生运行时值。普通 `use` 的导入名字直接进入当前全局作用域（扁平）；`use ... as Ns` 则只进入限定命名空间；两种方式都没有私有导出。两个模块以扁平方式导入且定义同名顶层值/构造器时类型检查报 `E0206`。
 - 顶层值定义按源码顺序检查/执行；一个定义只能看到更早的顶层值定义、内置函数、构造器（包括预置 Option/Result/Json/JField 与所有已声明类型的构造器）以及它自己。后面的**值**定义对它不可见（`E0201`）。类型声明在检查定义前全部登记，因此类型及其构造器可以前向引用（包括递归类型）。
 - 顶层值定义名字在展开后的程序内唯一，不可重名，不可与内置值名或构造器名冲突（`E0206`）。类型名单独一个命名空间，不可与内置类型名（`Int`/`Bool`/`Str`/`Unit`）、预置 `Option`/`Result`/`Json`/`JField` 或已声明类型重名（`E0206`）；构造器名全局唯一并与内置值名冲突时也是 `E0206`。重复类型参数/重复参数/模式重复绑定是 `E0207`。注意 `Unit` 是保留名，但类型语法中 Unit 只写作 `()`；字段里写 `Unit` 会按未知类型报 `E0210`。
 - 顶层定义经过 `let` 泛化；自引用保持单态（不支持多态递归）。类型声明参数隐式量化，每次使用构造器/模式时实例化。
@@ -276,7 +278,7 @@ error[E0202]: right operand of `+`: expected Int, found Str
 - `run`/`eval` 的 `--json` 只改变错误输出；成功值仍按 K0 显示形式写到 stdout。若程序先 `print` 后运行期出错，此前 stdout 已有输出，`--json` 只在 stdout 追加诊断；机器调用方应结合退出码。
 - `k0 test` 人类模式：每个文件的失败诊断打印到 stderr，测试文件自身的 stdout 原样流出。JSON 模式在 `tests[].stdout/stderr` 返回捕获文本、失败时附 `error` 对象；`ok` 表示全部通过。退出码：`0` 成功；`1` 运行期错误或任一测试失败；`2` 词法/语法/类型/编译/字节码加载/CLI/I/O 错误（包括 `k0 test` 的坏路径/无文件），但测试文件内部错误在 `k0 test` 中按失败用例计 1。
 
-错误码表（41 个）：
+错误码表（42 个）：
 
 | 码 | 含义 |
 |---|---|
@@ -317,6 +319,7 @@ error[E0202]: right operand of `+`: expected Int, found Str
 | E0501 | 不是 K0 字节码（魔数不符） |
 | E0502 | 字节码版本不支持 |
 | E0503 | 字节码格式/校验失败 |
+| E0504 | `k0 aot` 原型不支持的子集（非数值语言特性；见 §9） |
 | E0601 | 导入模块找不到/不可读（非 UTF-8 或 I/O 失败） |
 | E0602 | 导入循环 |
 | E0603 | 导入嵌套超过 64 层 |
@@ -361,8 +364,9 @@ globals                    count u32；随后每个名字 string
 
 ## 9. 版本与限制
 
-- 语言/CLI 版本 0.3.0；字节码格式版本 4。`.k0c` 不跨不兼容版本；用当前 `k0` 重新编译源码。由 `.k0` 源码运行时会现场加载导入并编译，无需缓存。
-- `k0 spec --json` 是机器可读的规范副本：包含 `version`、`grammar`、`types`、`semantics`、`limits`（含 `max_import_depth`、`max_source_bytes`、`max_total_source_bytes`、`max_modules`）、45 个内置函数（`name`/`type`/`doc`）、41 个错误（`code`/`title`/`detail`）。内嵌标准库（list/str/test/map/path/option/result/json）的函数是 K0 源码（JSON 的 `Json` 类型与 `jsonParse`/`jsonStringify` 是预置 ADT/内建），不在 `builtins` 数组里，`k0 spec` 只列出内建函数与其类型方案。
-- 未实现且不在规范中的特性不应被当作“将来一定会有”：包管理器/版本锁/命名空间与私有导出、浮点、record/结构体、嵌套 or 模式、列表 rest/cons 模式、完整嵌套穷尽分析、异常捕获、可变引用、并发、宏、FFI、JIT、原生 AOT 目标、LSP/编辑器集成、测试隔离执行。0.3 已有测试过滤与 JSON 报告；JIT/AOT 仅在 [`ENGINE.md`](ENGINE.md) 中做了设计评估，未实现。
+- 语言/CLI 版本 0.3.1；字节码格式版本 4。`.k0c` 不跨不兼容版本；用当前 `k0` 重新编译源码。由 `.k0` 源码运行时会现场加载导入并编译，无需缓存。
+- `k0 spec --json` 是机器可读的规范副本：包含 `version`、`grammar`、`types`、`semantics`、`limits`（含 `max_import_depth`、`max_source_bytes`、`max_total_source_bytes`、`max_modules`）、45 个内置函数（`name`/`type`/`doc`）、42 个错误（`code`/`title`/`detail`）。内嵌标准库（list/str/test/map/path/option/result/json）的函数是 K0 源码（JSON 的 `Json` 类型与 `jsonParse`/`jsonStringify` 是预置 ADT/内建），不在 `builtins` 数组里，`k0 spec` 只列出内建函数与其类型方案。
+- `k0 aot [-o OUT.c] FILE.k0` 是 **实验性纯数值子集** AOT→C 原型：只有顶层数值函数（参数/返回为 Int/Bool 的可用子集）、Int/Bool 字面量、直接顶层调用、算术/比较/布尔运算符、一元 `-`/`!`、`?:` 与最终 Int 表达式会被接受；自尾调用编译为循环。列表、字符串、ADT、match、let、闭包、模块、内建与互尾调用等以 `E0504` 拒绝。生成的 C 需用宿主 C 编译器（如 `cc -O3`）编译；浮点/64 位溢出/除零检查在生成的运行时 helper 中模拟，错误文本不是字节码 VM 诊断的完整替代。它是原型，不参与 `k0 run` 的执行路径。
+- 未实现且不在规范中的特性不应被当作“将来一定会有”：包管理器/版本锁/私有导出、浮点、record/结构体、嵌套 or 模式、列表 rest/cons 模式、完整嵌套穷尽分析、异常捕获、可变引用、并发、宏、FFI、JIT、全语言原生 AOT 目标、LSP/编辑器集成、测试隔离执行。0.3 已有测试过滤与 JSON 报告；0.3.1 有纯数值 AOT→C 原型，JIT/完整 AOT 未实现（见 [`ENGINE.md`](ENGINE.md)）。
 - `k0 test` 是文件级运行器：一个文件里的顶层表达式全部执行，文件以 Unit 结束最干净；它没有单测函数自动发现语法（用 `std/test` 的断言和文件组织测试），目录会运行其中全部 `.k0` 文件，`--filter` 按路径子串筛选，每个文件是一个用例（文件内部无独立超时；可用 `--max-steps`/`--max-depth` 做确定性预算）。标准库 `sortBy`/`takeWhile` 等是递归 K0 实现，`std/map` 是 O(n) 关联列表，不是优化过的哈希表/内建排序。
 - `k0 fmt` 只解析当前文件，不加载 `use` 的目标；它保留 `use` 项并按规范形式输出。导入不存在不会阻止格式化单个文件，但编译/运行会报 `E0601`。`k0 fmt` 基于 AST，**注释不会被保留**；`-w` 会覆盖原文件，使用前请备份或用版本控制。

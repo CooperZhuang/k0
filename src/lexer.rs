@@ -14,6 +14,7 @@ pub enum Tok {
     Type,
     Match,
     When,
+    As,
     LParen,
     RParen,
     LBracket,
@@ -60,6 +61,7 @@ impl Tok {
             Tok::Type => "keyword `type`".to_string(),
             Tok::Match => "keyword `match`".to_string(),
             Tok::When => "keyword `when`".to_string(),
+            Tok::As => "keyword `as`".to_string(),
             Tok::LParen => "`(`".to_string(),
             Tok::RParen => "`)`".to_string(),
             Tok::LBracket => "`[`".to_string(),
@@ -136,6 +138,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                 "type" => Tok::Type,
                 "match" => Tok::Match,
                 "when" => Tok::When,
+                "as" => Tok::As,
                 _ => Tok::Ident(word.to_string()),
             };
             out.push(Token {

@@ -52,10 +52,14 @@ pub fn format_program(p: &Program) -> String {
                 }
             }
             Item::Expr(e) => pr.expr(e),
-            Item::Use { path, .. } => {
+            Item::Use { path, alias, .. } => {
                 pr.tok("use");
                 let quoted = quote_str(path);
                 pr.tok(&quoted);
+                if let Some(alias) = alias {
+                    pr.tok("as");
+                    pr.tok(alias);
+                }
             }
             Item::Type(td) => {
                 pr.type_decl(td);

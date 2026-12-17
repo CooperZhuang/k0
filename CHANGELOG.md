@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 — 2026-12-18
+
+- **纯数值 AOT→C 原型**：`k0 aot [-o out.c] file.k0`，`src/aot.rs`；数值子集含算术/比较/布尔、?:、直接调用与自尾递归循环；`fib(30)` 456.56→5.49 ms（约 83×，VM vs C -O3，含进程启动；见 `bench/aot_results.json`）；子集外 `E0504`，JIT/全语言 AOT 未实现。
+- **模块命名空间**：`use "path" as Ns;`（`as` 关键字）；限定值/构造器/类型名 `Ns.name`，可嵌套 `A.B.f`；`k0 fmt` 保留限定名，支持模式与 `type` 字段；命名空间别名冲突 `E0206`；普通扁平 `use` 保持兼容。
+- 加载器改为 `raw module -> flatten/emit`：同一源文件只解析一次，按别名生成改名拷贝，命名空间内不泄露未限定名字。
+- 新增命名空间集成测试（限定值/模式/类型、嵌套别名、扁平+别名、std 别名、冲突、fmt 幂等）；`cargo test` 55 项（24 单元、29 CLI、2 示例）；42 个错误码（新增 `E0504`）。
+- 仍未做：私有导出标记、包管理/版本锁、真实 AI A/B、JIT 与全语言 AOT 实现。
+
 ## 0.3.0 — 2026-12-18
 
 - **工程**：GitHub Actions 三平台 CI（fmt/clippy/test/release build/`k0 test`）与 `v*` tag release workflow（macOS aarch64/x86_64、Linux x86_64、Windows x86_64 tar.gz + SHA256SUMS）；`docs/RELEASING.md`；`.gitattributes` LF 规范化。

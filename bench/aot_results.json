@@ -1,0 +1,41 @@
+{
+  "mode": "prototype-numeric-subset",
+  "k0_version": "k0 0.3.1",
+  "cc": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "method": "wall clock subprocess; median of listed runs; VM uses `k0 eval SOURCE`; AOT binary compiled by `k0 aot` + `cc -O3`; emit and cc times are separate one-off numbers; stdout checked equal",
+  "workloads": [
+    {
+      "name": "fib25",
+      "source": "fib(n)=n<2?n:fib(n-1)+fib(n-2);fib(25)",
+      "runs": 5,
+      "vm_ms_median": 43.37,
+      "aot_ms_median": 2.41,
+      "speedup": 18.0,
+      "output": "75025",
+      "aot_emit_ms": 2.8,
+      "cc_ms": 54.9
+    },
+    {
+      "name": "fib30",
+      "source": "fib(n)=n<2?n:fib(n-1)+fib(n-2);fib(30)",
+      "runs": 3,
+      "vm_ms_median": 456.56,
+      "aot_ms_median": 5.49,
+      "speedup": 83.11,
+      "output": "832040",
+      "aot_emit_ms": 3.0,
+      "cc_ms": 46.7
+    },
+    {
+      "name": "tail_sum",
+      "source": "sum(n,a)=n==0?a:sum(n-1,a+n);sum(1000000,0)",
+      "runs": 5,
+      "vm_ms_median": 211.45,
+      "aot_ms_median": 2.93,
+      "speedup": 72.18,
+      "output": "500000500000",
+      "aot_emit_ms": 3.7,
+      "cc_ms": 48.4
+    }
+  ]
+}
