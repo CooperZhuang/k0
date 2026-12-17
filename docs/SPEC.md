@@ -48,9 +48,10 @@ block    = "(" expr { ";" expr } [ ";" ] ")" ;
 lambda   = "\" IDENT { "," IDENT } "." expr ;
 let      = "let" IDENT "=" expr ";" expr ;
 match    = "match" expr "{" arm { ";" arm } [ ";" ] "}" ;
-arm      = pattern "=>" expr ;
+arm      = pattern { "|" pattern } [ "when" expr ] "=>" expr ;
 pattern  = "_" | IDENT | INT | STRING | "true" | "false" | "()"
-         | IDENT "(" pattern { "," pattern } ")" ;
+         | IDENT "(" pattern { "," pattern } ")"
+         | "[" [ pattern { "," pattern } ] "]" ;
 ```
 
 要点：

@@ -439,6 +439,9 @@ fn cmd_test(rest: &[String]) -> i32 {
         print!("{}", help_text());
         return 0;
     }
+    if rest.is_empty() {
+        return usage_error("test: expected at least one FILE or directory");
+    }
     let mut json = false;
     let mut filter: Option<String> = None;
     let mut max_steps = vm::DEFAULT_MAX_STEPS;
@@ -497,9 +500,9 @@ fn cmd_test(rest: &[String]) -> i32 {
     }
     if files.is_empty() {
         if json {
-            eprintln!("k0 test: no matching .k0 files");
+            println!("{{\"ok\":false,\"passed\":0,\"failed\":0,\"tests\":[]}}");
         } else {
-            println!("0 passed, 0 failed");
+            eprintln!("k0 test: no matching .k0 files");
         }
         return 2;
     }

@@ -1252,6 +1252,22 @@ fn adts_patterns_and_match_errors() {
     assert!(d.stdout.contains("TestCtor"), "{}", d.stdout);
     assert!(d.stdout.contains("GetField"), "{}", d.stdout);
     assert!(d.stdout.contains("ctors:"), "{}", d.stdout);
+
+    // List patterns and guards must survive bytecode round-trip (v4 opcodes).
+    let listpat = t.file(
+        "listpat.k0",
+        "f(xs)=match xs{[]=>0;[x]=>x;[x,y] when x<y=>x+y;[_,y]=>y;_=>-1};[f([]),f([7]),f([2,3]),f([9,1]),f([1,2,3])]\n",
+    );
+    let out2 = t.path("listpat.k0c");
+    let o = k0(&["compile", "-o", &out2, &listpat]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    let o = k0(&["run", &out2]);
+    assert_eq!(o.code, 0, "list pattern bytecode stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "[0, 7, 5, 1, -1]\n");
+    let d = k0(&["dis", &out2]);
+    assert_eq!(d.code, 0);
+    assert!(d.stdout.contains("ListLenEq"), "{}", d.stdout);
+    assert!(d.stdout.contains("GetIndex"), "{}", d.stdout);
 }
 
 #[test]
@@ -1526,6 +1542,16 @@ fn test_runner_discovers_files_and_reports_results() {
         .unwrap()
         .clone();
     assert_eq!(e.get("code").and_then(J::str), Some("E0403"));
+
+    // Zero files / no filter match still produce a single JSON object.
+    let o = k0(&["test", "--json", "--filter", "nomatch-xyz", &suite_str]);
+    assert_eq!(o.code, 2);
+    let j = json_out(&o);
+    assert_eq!(j.get("ok").and_then(J::bool), Some(false));
+    assert_eq!(j.get("tests").and_then(J::arr).unwrap().len(), 0);
+    let o = k0(&["test"]);
+    assert_eq!(o.code, 2);
+    assert!(o.stderr.contains("expected at least one"));
 }
 
 #[test]

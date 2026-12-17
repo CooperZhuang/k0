@@ -4,7 +4,7 @@
 
 ## 当前基线
 
-- 栈式字节码 VM（`src/vm.rs`）：每步取指匹配 35+ 个 Op，值放在 `Vec<Value>` 栈；`Value` 用 `Rc` 共享 list/closure/ADT；算术做溢出检查；`map`/`filter`/`fold` 走专用回调路径。
+- 栈式字节码 VM（`src/vm.rs`）：每步取指匹配 33 个 Op 变体，值放在 `Vec<Value>` 栈；`Value` 用 `Rc` 共享 list/closure/ADT；算术做溢出检查；`map`/`filter`/`fold` 走专用回调路径。
 - 0.2 的常数因子优化把 `fib(30)` 从约 603 ms 降到约 489 ms（1.23×），尾递归求和 1,000,000 项约 259→227 ms（1.14×），闭包调用循环约 71→54 ms（1.31×）。这些是最终 0.2 release 相对首版的同机交替中位数，完整表见 [`../bench/RESULTS.md`](../bench/RESULTS.md) 与 [`../bench/OPTIMIZATION.md`](../bench/OPTIMIZATION.md)。
 - 与 CPython 对比仍是：小任务启动快约 4 倍，CPU 密集递归/循环 CPython 快约 2–7 倍。VM 不是吞吐量型引擎。
 - 可观测上限：输入源码 ≤16 MiB/文件、总量 ≤64 MiB、模块 ≤1024、导入嵌套 ≤64、AST/解析深度 256、类型深度 1024、默认步数 100M、默认深度 10,000 帧；列表 ≤1M 元素；深层 ADT/list 的 drop/show/== 用显式工作栈。无内存配额、无墙钟超时、无 OS 沙箱。

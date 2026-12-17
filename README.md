@@ -59,12 +59,11 @@ cargo install --path . --force
 - **实用标准库与系统 I/O**：新增内嵌 `std/map`（O(n) 关联列表）、`std/path`、`std/option`、`std/result`、`std/json`；内建 `replace`、`startsWith`、`endsWith`、`contains`、`upper`、`lower`、`repeat`、`chr`、`ord`、`tryReadDir`、`tryMakeDir`、`tryRemoveFile`、`tryRemoveDir`、`tryCurrentDir`、`exists`、`jsonParse`、`jsonStringify`（共 45 个内建）。`Json`/`JField` 是预置 ADT；JSON 严格 i64、支持转义/代理对，嵌套上限 256。
 - **模式匹配增强**：`pattern when guard => body` 守卫（模式绑定后求值，必须为 Bool，失败落到下一 arm，不计入穷尽）；`[p1,...,pn]` 精确长度列表模式；arm 级 `p1 | p2 => body` 在解析时展开为多 arm（`k0 fmt` 输出展开形式）。嵌套列表中的 or 模式、rest/cons 列表模式仍不支持。
 - **测试 / VM 输出捕获**：`k0 test` 支持 `--json`（捕获每个用例 stdout/stderr，报告结构化错误）、`--filter SUBSTR`、`--max-steps N`、`--max-depth N`。`k0 test` 仍无并发/单函数自动发现/文件级墙钟超时。
-- **资源与诊断**：内建 did-you-mean 建议；加载器加入单源 16 MiB、全部源码 64 MiB、模块数 1024 的硬上限（复用了 `E0301`）；新增 `k0 test --json` 复用 `diag_error_json`。全量诊断仍只报首个错误、没有多错误恢复。
+- **资源与诊断**：加载器加入单源 16 MiB、全部源码 64 MiB、模块数 1024 的硬上限（复用 `E0301`）；`k0 test --json` 复用 `diag_error_json`；0.2 已有的 did-you-mean 建议保留。全量诊断仍只报首个错误、没有多错误恢复。
 - **AI-first / 引擎路线**：新增 [`bench/ai_eval.py`](bench/ai_eval.py)（OpenAI-compatible 多模型、多任务、修复轮次、token 统计的 harness；`--mock`/`--dry-run` 已跑通，缺少 API key 未做真实模型 A/B）；新增 [`docs/ENGINE.md`](docs/ENGINE.md)，对 AOT→C、JIT 的成本/收益/验收门槛给出分阶段评估，**0.3 没有实现 JIT/AOT**，推荐下一阶段先做纯数值 AOT→C 原型。
 - **仍未做**：模块命名空间/私有导出（`use` 仍扁平）、包管理器/版本锁、多错误恢复、浮点/record/rest 列表模式/完整嵌套穷尽、真实 LLM A/B、JIT/AOT 编译器、并发/隔离/编辑器 LSP。
 - **验证数字**：`cargo test` 53 项（24 单元、27 CLI、2 示例）；`cargo clippy --all-targets -- -D warnings` 零告警；`k0 test tests/` 2 passed；示例 10 个从源码与 `.k0c` 两条路径通过。
 
-## 语言速览
 ## 语言速览
 
 完整 EBNF、类型规则、内置函数签名和错误码见 [`docs/SPEC.md`](docs/SPEC.md)；`k0 spec` 是同一份内容的英文紧凑版。

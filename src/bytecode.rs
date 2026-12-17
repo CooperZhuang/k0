@@ -384,7 +384,7 @@ impl Module {
                 let tag = rd.u8()?;
                 let has_operand = matches!(
                     tag,
-                    0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27 | 28 | 29
+                    0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27 | 28 | 29 | 31 | 32
                 );
                 let operand = if has_operand { Some(rd.u32()?) } else { None };
                 match Op::from_parts(tag, operand) {

@@ -83,7 +83,7 @@ source → modules::load（解析每个文件 → span 平移 → 展开 use）
 
 - **闭包**：编译期为每个自由变量记录捕获来源（父局部槽或父 upvalue），`MakeClosure` 前按顺序压栈。运行期闭包持有不可变的 `Rc<Vec<Value>>` 与 `Rc<FnProto>`；变量不可变，按值捕获无生命周期问题。
 - **调用与帧**：`Closure` 的原型是 `Rc<FnProto>`，VM 缓存 `module.protos` 引用；`Call` 移除被调值后直接复用实参槽作为新帧局部槽，不分配每帧 `Vec`；`TailCall` 在栈上交换实参、截断并替换当前帧/指令指针；`run_frames_inner` 把当前帧放在局部变量，`frames` 只保存调用者。`map`/`filter`/`fold` 的闭包回调走 `apply_args<const N>`，直接从定长数组填栈。
-- **ADT 运行时**：`ValueKind::Adt(Rc<AdtValue { ctor, fields }>)` 表示已构造值；`ValueKind::Ctor(u32)` 表示非空构造器函数。`Constant::Ctor(id)` 在 VM 里按 `module.ctors[id].arity` 决定得到值还是函数。`TestCtor`/`GetField`/`MatchFail` 是 0.2 新增指令；`show` 与 `==` 的结构遍历用显式工作栈，ADT/list/闭包值的释放由 `Value` 的自定义 `Drop` 用工作栈完成（唯一 Rc 才展开，共享 Rc 只减计数），因此深层递归 ADT（如 20,000 层 `Nat`）不会耗尽 Rust 栈。函数与未应用构造器不能比较/显示。`Module.ctors` 固定按预置 Option/Result 优先、再源码顺序分配全局 tag；每个模块都带完整表。
+- **ADT 运行时**：`ValueKind::Adt(Rc<AdtValue { ctor, fields }>)` 表示已构造值；`ValueKind::Ctor(u32)` 表示非空构造器函数。`Constant::Ctor(id)` 在 VM 里按 `module.ctors[id].arity` 决定得到值还是函数。`TestCtor`/`GetField`/`MatchFail` 是 0.2 新增指令；`show` 与 `==` 的结构遍历用显式工作栈；`AdtValue` 的自定义 `Drop` 用工作栈释放唯一嵌套容器（共享 Rc 只减计数），因此深层递归 ADT（如 20,000 层 `Nat`）不会耗尽 Rust 栈；普通 `Value` 与列表/闭包沿用默认析构路径。函数与未应用构造器不能比较/显示。`Module.ctors` 固定按预置 Option/Result/Json/JField 优先（Some/None/Ok/Err/JNull/JBool/JNum/JStr/JArr/JObj/JField，ID 0–10）、再源码顺序分配全局 tag；每个模块都带完整表。
 - **可恢复错误**：`tryToInt`/`tryReadFile`/`tryWriteFile`/`get`/`getEnv` 返回预置 ADT 的 `Ok`/`Err` 或 `Some`/`None` 值；失败的 OS/解析信息放在 Err 字符串里。原有 `toInt`/`readFile`/`writeFile`/`error` 的终止语义保持不变；`eprint` 写 stderr 并报告 E0411。强制版本只提供这些原语，没有异常捕获。
 - **运行时错误**：每条指令带 span；错误从内层 `run_frames_inner` 返回时逐层附上活动帧（最多 32 条，最内层在前）。`--json` 通过同一 `Source` 输出 `file/line/col/endLine/endCol`，trace 也带文件。
 - **字节码 v4**：自包含，保存 `sources: Vec<(name,text)>`（按加载顺序拼接后的全局 span 空间）、constants、protos、ctors、globals、每指令 debug span。读取器使用带边界检查的切片，长度字段不直接预分配不可信内存；`validate` 检查所有索引/跳转/局部/捕获/原型/常量（含 `Ctor` id）、每函数 `Return` 结尾、locations 与 code 对齐。`deserialize_never_panics_on_mutated_bytes` 对每个字节异或后仍不 panic。
@@ -118,7 +118,7 @@ K0 **不是** OS 沙箱：`readFile`/`writeFile` 和 `tryReadFile`/`tryWriteFile
 
 - 模块是扁平导入，无命名空间/包管理器/版本锁/私有导出；跨模块同名就是 E0206。大项目需要手工避免重名（0.3 未完成命名空间，仍是首要缺口）。
 - 模式匹配已有守卫、精确长度列表模式与 arm 级 or（解析展开）；仍缺 rest/cons 列表模式、嵌套 or、完整嵌套穷尽分析；静态错误 `E0213` 只覆盖保守情形，运行时仍可能 E0414。
-- 无浮点、record、异常捕获、并发、宏、FFI、JIT 或原生 AOT；无编辑器/LSP 集成；`k0 test` 无 JSON/过滤/并发隔离。
+- 无浮点、record、异常捕获、并发、宏、FFI、JIT 或原生 AOT；无编辑器/LSP 集成；`k0 test` 已有 JSON/过滤/确定性预算，但仍无并发隔离或墙钟超时；无模块命名空间（扁平导入仍是首要缺口）。
 - 没有实现“生产级”运维特性：没有信号/超时沙箱、没有内存配额（字符串/导入大小）、没有稳定 ABI 承诺；`.k0c` 只在不跨版本使用。
 - Token 优势是中等（约 20–23%），不是数量级；`bench/ai_eval.py` 已提供多模型/修复轮次 harness 与 mock 冒烟，但本机没有模型 API 凭据，真实 A/B 数据尚未采集。
 - JIT/AOT 未实现；[`ENGINE.md`](ENGINE.md) 给出 AOT→C 优先于 JIT 的路线、分阶段门槛与风险，后续必须先做数值子集原型并以同机实测验证。0.3 新增 JSON/字符串/目录/Map 标准库与 CI/发布工作流；资源上限扩展到源码字节/模块数。
