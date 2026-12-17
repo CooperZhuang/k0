@@ -1,0 +1,14 @@
+type Entry(k,v)=Entry(k,v);
+type Map(k,v)=Map([Entry(k,v)]);
+emptyMap=Map([]);
+mapEntries(m)=match m{Map(es)=>es};
+mapSize(m)=len(mapEntries(m));
+entryKey(e)=match e{Entry(k,v)=>k};
+entryValue(e)=match e{Entry(k,v)=>v};
+mapGet(m,k)=let hits=filter(\e.entryKey(e)==k,mapEntries(m));len(hits)==0?None:Some(entryValue(nth(hits,0)));
+mapHas(m,k)=match mapGet(m,k){Some(v)=>true;None=>false};
+mapPut(m,k,v)=Map(push(filter(\e.entryKey(e)!=k,mapEntries(m)),Entry(k,v)));
+mapRemove(m,k)=Map(filter(\e.entryKey(e)!=k,mapEntries(m)));
+mapKeys(m)=map(entryKey,mapEntries(m));
+mapValues(m)=map(entryValue,mapEntries(m));
+mapFromList(entries)=fold(\m,e.mapPut(m,entryKey(e),entryValue(e)),emptyMap,entries);

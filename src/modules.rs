@@ -24,6 +24,11 @@ const STDLIB: &[(&str, &str)] = &[
     ("std/list", include_str!("../stdlib/list.k0")),
     ("std/str", include_str!("../stdlib/str.k0")),
     ("std/test", include_str!("../stdlib/test.k0")),
+    ("std/map", include_str!("../stdlib/map.k0")),
+    ("std/option", include_str!("../stdlib/option.k0")),
+    ("std/result", include_str!("../stdlib/result.k0")),
+    ("std/path", include_str!("../stdlib/path.k0")),
+    ("std/json", include_str!("../stdlib/json.k0")),
 ];
 
 pub struct Loaded {

@@ -1,0 +1,8 @@
+strPart(s,a,b)=join(slice(chars(s),a,b),"");
+lastIndexIn(cs,ch,i)=i<0?-1:(nth(cs,i)==ch?i:lastIndexIn(cs,ch,i-1));
+lastIndexOf(s,ch)=lastIndexIn(chars(s),ch,slen(s)-1);
+pathJoin(a,b)=a==""?b:(b==""?a:(endsWith(a,"/")?(startsWith(b,"/")?a++strPart(b,1,slen(b)):a++b):(startsWith(b,"/")?a++b:a++"/"++b)));
+basename(p)=let i=lastIndexOf(p,"/");i<0?p:(i+1>=slen(p)?"":strPart(p,i+1,slen(p)));
+dirname(p)=let i=lastIndexOf(p,"/");i<0?".":(i==0?"/":strPart(p,0,i));
+extname(p)=let b=basename(p);let i=lastIndexOf(b,".");i<=0?"":strPart(b,i,slen(b));
+isAbsolute(p)=startsWith(p,"/");

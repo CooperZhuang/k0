@@ -1,0 +1,5 @@
+isSome(o)=match o{Some(v)=>true;None=>false};
+isNone(o)=match o{Some(v)=>false;None=>true};
+optionOr(o,d)=match o{Some(v)=>v;None=>d};
+optionMap(f,o)=match o{Some(v)=>Some(f(v));None=>None};
+optionAndThen(f,o)=match o{Some(v)=>f(v);None=>None};

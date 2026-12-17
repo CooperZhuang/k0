@@ -6,11 +6,15 @@
 use std::io::{Read, Write};
 use std::rc::Rc;
 
-use crate::adt::{CTOR_ERR, CTOR_NONE, CTOR_OK, CTOR_SOME};
+use crate::adt::{
+    CTOR_ERR, CTOR_JARR, CTOR_JBOOL, CTOR_JFIELD, CTOR_JNULL, CTOR_JNUM, CTOR_JOBJ, CTOR_JSTR,
+    CTOR_NONE, CTOR_OK, CTOR_SOME,
+};
 use crate::builtins::Builtin;
 use crate::bytecode::{Constant, CtorMeta, FnProto, MAX_ARGC, MAX_LIST_LEN, Module, Op};
 use crate::diag::{Diag, Span};
 use crate::format::quote_str;
+use crate::json::Json;
 
 pub const HOST_DEPTH_LIMIT: usize = 128;
 pub const MAX_TRACE: usize = 32;
@@ -21,6 +25,118 @@ fn adt_value(ctor: u32, fields: Vec<Value>) -> Value {
     Value {
         kind: ValueKind::Adt(Rc::new(AdtValue { ctor, fields })),
     }
+}
+
+fn json_to_value(j: &Json) -> Value {
+    match j {
+        Json::Null => adt_value(CTOR_JNULL, vec![]),
+        Json::Bool(b) => adt_value(CTOR_JBOOL, vec![Value::bool(*b)]),
+        Json::Num(n) => adt_value(CTOR_JNUM, vec![Value::int(*n)]),
+        Json::Str(s) => adt_value(CTOR_JSTR, vec![Value::str(s.clone())]),
+        Json::Arr(xs) => adt_value(
+            CTOR_JARR,
+            vec![Value::list(xs.iter().map(json_to_value).collect())],
+        ),
+        Json::Obj(fields) => adt_value(
+            CTOR_JOBJ,
+            vec![Value::list(
+                fields
+                    .iter()
+                    .map(|(k, v)| {
+                        adt_value(CTOR_JFIELD, vec![Value::str(k.clone()), json_to_value(v)])
+                    })
+                    .collect(),
+            )],
+        ),
+    }
+}
+
+fn value_to_json(v: &Value, loc: Span) -> Result<Json, Diag> {
+    fn convert(v: &Value, loc: Span, depth: usize) -> Result<Json, Diag> {
+        if depth > 256 {
+            return Err(Diag::new(
+                "E0413",
+                "jsonStringify: JSON nesting exceeds limit 256",
+                loc,
+            ));
+        }
+        let err = || malformed("jsonStringify expected a Json value", loc);
+        let ValueKind::Adt(a) = &v.kind else {
+            return Err(err());
+        };
+        match a.ctor {
+            CTOR_JNULL => Ok(Json::Null),
+            CTOR_JBOOL => match a.fields.as_slice() {
+                [
+                    Value {
+                        kind: ValueKind::Bool(b),
+                    },
+                ] => Ok(Json::Bool(*b)),
+                _ => Err(err()),
+            },
+            CTOR_JNUM => match a.fields.as_slice() {
+                [
+                    Value {
+                        kind: ValueKind::Int(n),
+                    },
+                ] => Ok(Json::Num(*n)),
+                _ => Err(err()),
+            },
+            CTOR_JSTR => match a.fields.as_slice() {
+                [
+                    Value {
+                        kind: ValueKind::Str(s),
+                    },
+                ] => Ok(Json::Str((**s).clone())),
+                _ => Err(err()),
+            },
+            CTOR_JARR => match a.fields.as_slice() {
+                [
+                    Value {
+                        kind: ValueKind::List(xs),
+                    },
+                ] => {
+                    let mut out = Vec::with_capacity(xs.len());
+                    for x in xs.iter() {
+                        out.push(convert(x, loc, depth + 1)?);
+                    }
+                    Ok(Json::Arr(out))
+                }
+                _ => Err(err()),
+            },
+            CTOR_JOBJ => match a.fields.as_slice() {
+                [
+                    Value {
+                        kind: ValueKind::List(fields),
+                    },
+                ] => {
+                    let mut out = Vec::with_capacity(fields.len());
+                    for field in fields.iter() {
+                        let ValueKind::Adt(f) = &field.kind else {
+                            return Err(err());
+                        };
+                        if f.ctor != CTOR_JFIELD {
+                            return Err(err());
+                        }
+                        let [
+                            Value {
+                                kind: ValueKind::Str(key),
+                            },
+                            value,
+                        ] = f.fields.as_slice()
+                        else {
+                            return Err(err());
+                        };
+                        out.push(((**key).clone(), convert(value, loc, depth + 1)?));
+                    }
+                    Ok(Json::Obj(out))
+                }
+                _ => Err(err()),
+            },
+            _ => Err(err()),
+        }
+    }
+    convert(v, loc, 0)
 }
 
 #[derive(Clone)]
@@ -1381,6 +1497,199 @@ impl<'m> Vm<'m> {
                     Ok(v) => adt_value(CTOR_SOME, vec![Value::str(v)]),
                     Err(_) => adt_value(CTOR_NONE, vec![]),
                 }
+            }
+            Builtin::Replace => {
+                let s = want_str(next("string")?, "replace", loc)?;
+                let from = want_str(next("from")?, "replace", loc)?;
+                let to = want_str(next("to")?, "replace", loc)?;
+                if from.is_empty() {
+                    return Err(Diag::new(
+                        "E0410",
+                        "replace: the pattern to replace must be non-empty",
+                        loc,
+                    ));
+                }
+                Value::str(s.replace(from.as_str(), to.as_str()))
+            }
+            Builtin::StartsWith => {
+                let s = want_str(next("string")?, "startsWith", loc)?;
+                let prefix = want_str(next("prefix")?, "startsWith", loc)?;
+                Value::bool(s.starts_with(prefix.as_str()))
+            }
+            Builtin::EndsWith => {
+                let s = want_str(next("string")?, "endsWith", loc)?;
+                let suffix = want_str(next("suffix")?, "endsWith", loc)?;
+                Value::bool(s.ends_with(suffix.as_str()))
+            }
+            Builtin::Contains => {
+                let s = want_str(next("string")?, "contains", loc)?;
+                let needle = want_str(next("needle")?, "contains", loc)?;
+                Value::bool(s.contains(needle.as_str()))
+            }
+            Builtin::Upper => {
+                let s = want_str(next("string")?, "upper", loc)?;
+                Value::str(s.to_uppercase())
+            }
+            Builtin::Lower => {
+                let s = want_str(next("string")?, "lower", loc)?;
+                Value::str(s.to_lowercase())
+            }
+            Builtin::Repeat => {
+                let s = want_str(next("string")?, "repeat", loc)?;
+                let n = want_int(next("count")?, "repeat", loc)?;
+                if n <= 0 || s.is_empty() {
+                    Value::str("")
+                } else {
+                    let count = n as usize;
+                    if s.len().checked_mul(count).is_none() {
+                        return Err(Diag::new(
+                            "E0413",
+                            "repeat: resulting string is too large",
+                            loc,
+                        ));
+                    }
+                    Value::str(s.repeat(count))
+                }
+            }
+            Builtin::Chr => {
+                let code = want_int(next("code")?, "chr", loc)?;
+                let ch = if (0..=0x10FFFF).contains(&code) {
+                    char::from_u32(code as u32)
+                } else {
+                    None
+                };
+                match ch {
+                    Some(c) => Value::str(c.to_string()),
+                    None => {
+                        return Err(Diag::new(
+                            "E0410",
+                            format!("chr: {code} is not a valid Unicode scalar value"),
+                            loc,
+                        ));
+                    }
+                }
+            }
+            Builtin::Ord => {
+                let s = want_str(next("string")?, "ord", loc)?;
+                let mut chars = s.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => Value::int(c as u32 as i64),
+                    _ => {
+                        return Err(Diag::new(
+                            "E0410",
+                            "ord expects a string containing exactly one Unicode scalar value",
+                            loc,
+                        ));
+                    }
+                }
+            }
+            Builtin::TryReadDir => {
+                let path = want_str(next("path")?, "tryReadDir", loc)?;
+                match std::fs::read_dir(path.as_str()) {
+                    Ok(entries) => {
+                        let mut names = Vec::new();
+                        for entry in entries {
+                            let entry = match entry {
+                                Ok(e) => e,
+                                Err(e) => {
+                                    return Ok(adt_value(
+                                        CTOR_ERR,
+                                        vec![Value::str(format!(
+                                            "cannot read directory {}: {e}",
+                                            quote_str(&path)
+                                        ))],
+                                    ));
+                                }
+                            };
+                            match entry.file_name().into_string() {
+                                Ok(name) => names.push(name),
+                                Err(_) => {
+                                    return Ok(adt_value(
+                                        CTOR_ERR,
+                                        vec![Value::str(format!(
+                                            "directory {} contains a non-UTF-8 entry name",
+                                            quote_str(&path)
+                                        ))],
+                                    ));
+                                }
+                            }
+                        }
+                        names.sort();
+                        adt_value(
+                            CTOR_OK,
+                            vec![Value::list(names.into_iter().map(Value::str).collect())],
+                        )
+                    }
+                    Err(e) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot read directory {}: {e}",
+                            quote_str(&path)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::TryMakeDir => {
+                let path = want_str(next("path")?, "tryMakeDir", loc)?;
+                match std::fs::create_dir_all(path.as_str()) {
+                    Ok(()) => adt_value(CTOR_OK, vec![Value::unit()]),
+                    Err(e) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot create directory {}: {e}",
+                            quote_str(&path)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::TryRemoveFile => {
+                let path = want_str(next("path")?, "tryRemoveFile", loc)?;
+                match std::fs::remove_file(path.as_str()) {
+                    Ok(()) => adt_value(CTOR_OK, vec![Value::unit()]),
+                    Err(e) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot remove file {}: {e}",
+                            quote_str(&path)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::TryRemoveDir => {
+                let path = want_str(next("path")?, "tryRemoveDir", loc)?;
+                match std::fs::remove_dir(path.as_str()) {
+                    Ok(()) => adt_value(CTOR_OK, vec![Value::unit()]),
+                    Err(e) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot remove directory {}: {e}",
+                            quote_str(&path)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::TryCurrentDir => match std::env::current_dir() {
+                Ok(p) => adt_value(CTOR_OK, vec![Value::str(p.to_string_lossy().into_owned())]),
+                Err(e) => adt_value(
+                    CTOR_ERR,
+                    vec![Value::str(format!("cannot get current directory: {e}"))],
+                ),
+            },
+            Builtin::Exists => {
+                let path = want_str(next("path")?, "exists", loc)?;
+                Value::bool(std::path::Path::new(path.as_str()).exists())
+            }
+            Builtin::JsonParse => {
+                let text = want_str(next("JSON text")?, "jsonParse", loc)?;
+                match crate::json::parse(text.as_str()) {
+                    Ok(j) => adt_value(CTOR_OK, vec![json_to_value(&j)]),
+                    Err(e) => adt_value(CTOR_ERR, vec![Value::str(e)]),
+                }
+            }
+            Builtin::JsonStringify => {
+                let v = next("Json value")?;
+                let j = value_to_json(&v, loc)?;
+                Value::str(crate::json::stringify(&j))
             }
         };
         Ok(result)

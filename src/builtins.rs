@@ -34,10 +34,27 @@ pub enum Builtin {
     Get,
     Eprint,
     GetEnv,
+    Replace,
+    StartsWith,
+    EndsWith,
+    Contains,
+    Upper,
+    Lower,
+    Repeat,
+    Chr,
+    Ord,
+    TryReadDir,
+    TryMakeDir,
+    TryRemoveFile,
+    TryRemoveDir,
+    TryCurrentDir,
+    Exists,
+    JsonParse,
+    JsonStringify,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 28] = [
+    pub const ALL: [Builtin; 45] = [
         Builtin::Print,
         Builtin::Show,
         Builtin::Len,
@@ -66,6 +83,23 @@ impl Builtin {
         Builtin::Get,
         Builtin::Eprint,
         Builtin::GetEnv,
+        Builtin::Replace,
+        Builtin::StartsWith,
+        Builtin::EndsWith,
+        Builtin::Contains,
+        Builtin::Upper,
+        Builtin::Lower,
+        Builtin::Repeat,
+        Builtin::Chr,
+        Builtin::Ord,
+        Builtin::TryReadDir,
+        Builtin::TryMakeDir,
+        Builtin::TryRemoveFile,
+        Builtin::TryRemoveDir,
+        Builtin::TryCurrentDir,
+        Builtin::Exists,
+        Builtin::JsonParse,
+        Builtin::JsonStringify,
     ];
 
     pub fn id(self) -> u8 {
@@ -110,6 +144,23 @@ impl Builtin {
             Builtin::Get => "get",
             Builtin::Eprint => "eprint",
             Builtin::GetEnv => "getEnv",
+            Builtin::Replace => "replace",
+            Builtin::StartsWith => "startsWith",
+            Builtin::EndsWith => "endsWith",
+            Builtin::Contains => "contains",
+            Builtin::Upper => "upper",
+            Builtin::Lower => "lower",
+            Builtin::Repeat => "repeat",
+            Builtin::Chr => "chr",
+            Builtin::Ord => "ord",
+            Builtin::TryReadDir => "tryReadDir",
+            Builtin::TryMakeDir => "tryMakeDir",
+            Builtin::TryRemoveFile => "tryRemoveFile",
+            Builtin::TryRemoveDir => "tryRemoveDir",
+            Builtin::TryCurrentDir => "tryCurrentDir",
+            Builtin::Exists => "exists",
+            Builtin::JsonParse => "jsonParse",
+            Builtin::JsonStringify => "jsonStringify",
         }
     }
 
@@ -192,6 +243,52 @@ impl Builtin {
                 vec![],
                 fun_t(vec![Ty::Str], Ty::Adt("Option".to_string(), vec![Ty::Str])),
             ),
+            Builtin::Replace => {
+                Scheme::new(vec![], fun_t(vec![Ty::Str, Ty::Str, Ty::Str], Ty::Str))
+            }
+            Builtin::StartsWith | Builtin::EndsWith | Builtin::Contains => {
+                Scheme::new(vec![], fun_t(vec![Ty::Str, Ty::Str], Ty::Bool))
+            }
+            Builtin::Upper | Builtin::Lower => Scheme::new(vec![], fun_t(vec![Ty::Str], Ty::Str)),
+            Builtin::Repeat => Scheme::new(vec![], fun_t(vec![Ty::Str, Ty::Int], Ty::Str)),
+            Builtin::Chr => Scheme::new(vec![], fun_t(vec![Ty::Int], Ty::Str)),
+            Builtin::Ord => Scheme::new(vec![], fun_t(vec![Ty::Str], Ty::Int)),
+            Builtin::TryReadDir => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![Ty::Str],
+                    Ty::Adt("Result".to_string(), vec![list_t(Ty::Str), Ty::Str]),
+                ),
+            ),
+            Builtin::TryMakeDir | Builtin::TryRemoveFile | Builtin::TryRemoveDir => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![Ty::Str],
+                    Ty::Adt("Result".to_string(), vec![Ty::Unit, Ty::Str]),
+                ),
+            ),
+            Builtin::TryCurrentDir => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![],
+                    Ty::Adt("Result".to_string(), vec![Ty::Str, Ty::Str]),
+                ),
+            ),
+            Builtin::Exists => Scheme::new(vec![], fun_t(vec![Ty::Str], Ty::Bool)),
+            Builtin::JsonParse => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![Ty::Str],
+                    Ty::Adt(
+                        "Result".to_string(),
+                        vec![Ty::Adt("Json".to_string(), vec![]), Ty::Str],
+                    ),
+                ),
+            ),
+            Builtin::JsonStringify => Scheme::new(
+                vec![],
+                fun_t(vec![Ty::Adt("Json".to_string(), vec![])], Ty::Str),
+            ),
         }
     }
 
@@ -247,6 +344,39 @@ impl Builtin {
             }
             Builtin::GetEnv => {
                 "Look up an environment variable: Some(value) or None when absent/non-unicode."
+            }
+            Builtin::Replace => {
+                "Replace every non-overlapping occurrence of `from` with `to`; `from` must be non-empty (E0410)."
+            }
+            Builtin::StartsWith => "True if the string starts with the literal prefix.",
+            Builtin::EndsWith => "True if the string ends with the literal suffix.",
+            Builtin::Contains => {
+                "True if the literal substring occurs; the empty substring is always contained."
+            }
+            Builtin::Upper => "Unicode-aware uppercase mapping.",
+            Builtin::Lower => "Unicode-aware lowercase mapping.",
+            Builtin::Repeat => "Concatenate n copies of the string; n<=0 returns the empty string.",
+            Builtin::Chr => {
+                "One-character string for a Unicode scalar value; invalid code is E0410."
+            }
+            Builtin::Ord => {
+                "Unicode scalar value of a one-character string; other lengths are E0410."
+            }
+            Builtin::TryReadDir => {
+                "Directory entry names (not paths), sorted; Ok(list) or Err(message) on OS/non-UTF-8 failure."
+            }
+            Builtin::TryMakeDir => {
+                "Create a directory and any missing parents. Ok(()) or Err(message)."
+            }
+            Builtin::TryRemoveFile => "Remove a regular file or symlink. Ok(()) or Err(message).",
+            Builtin::TryRemoveDir => "Remove an empty directory only. Ok(()) or Err(message).",
+            Builtin::TryCurrentDir => "Current working directory as Ok(path) or Err(message).",
+            Builtin::Exists => "True if the path exists (follows symlinks).",
+            Builtin::JsonParse => {
+                "Strict JSON parser into the prelude Json ADT. Returns Ok(json) or Err(message). Numbers must fit K0's i64; fractions/exponents, trailing commas and leading zeros are rejected. Nesting limit 256."
+            }
+            Builtin::JsonStringify => {
+                "Serialize a prelude Json value to compact JSON. Returns E0498 for non-Json runtime values; nesting limit 256 (E0413)."
             }
         }
     }

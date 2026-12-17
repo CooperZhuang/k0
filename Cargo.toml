@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2024"
 description = "A hobby, token-minimal, statically typed programming language for AI agents"
 license = "MIT"
+rust-version = "1.100"
 
 [[bin]]
 name = "k0"

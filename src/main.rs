@@ -5,6 +5,7 @@ mod bytecode;
 mod compiler;
 mod diag;
 mod format;
+mod json;
 mod lexer;
 mod modules;
 mod parser;

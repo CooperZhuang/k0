@@ -13,6 +13,13 @@ pub const CTOR_SOME: u32 = 0;
 pub const CTOR_NONE: u32 = 1;
 pub const CTOR_OK: u32 = 2;
 pub const CTOR_ERR: u32 = 3;
+pub const CTOR_JNULL: u32 = 4;
+pub const CTOR_JBOOL: u32 = 5;
+pub const CTOR_JNUM: u32 = 6;
+pub const CTOR_JSTR: u32 = 7;
+pub const CTOR_JARR: u32 = 8;
+pub const CTOR_JOBJ: u32 = 9;
+pub const CTOR_JFIELD: u32 = 10;
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
@@ -60,6 +67,13 @@ fn named(name: &str) -> TypeExpr {
     }
 }
 
+fn list_named(name: &str) -> TypeExpr {
+    TypeExpr {
+        kind: TypeExprKind::List(Box::new(named(name))),
+        span: Span::zero(),
+    }
+}
+
 pub fn collect(program: &crate::ast::Program) -> Result<Layout, Diag> {
     let mut adts: Vec<AdtInfo> = Vec::new();
     let mut ctor_by_name: HashMap<String, u32> = HashMap::new();
@@ -69,6 +83,15 @@ pub fn collect(program: &crate::ast::Program) -> Result<Layout, Diag> {
     // ---- prelude: Option(a) = Some(a) | None; Result(a,e) = Ok(a) | Err(e)
     let option_variants = vec![("Some", vec![named("a")]), ("None", Vec::new())];
     let result_variants = vec![("Ok", vec![named("a")]), ("Err", vec![named("e")])];
+    let json_variants = vec![
+        ("JNull", vec![]),
+        ("JBool", vec![named("Bool")]),
+        ("JNum", vec![named("Int")]),
+        ("JStr", vec![named("Str")]),
+        ("JArr", vec![list_named("Json")]),
+        ("JObj", vec![list_named("JField")]),
+    ];
+    let field_variants = vec![("JField", vec![named("Str"), named("Json")])];
     for (name, params, variants) in [
         ("Option", vec!["a".to_string()], option_variants),
         (
@@ -76,6 +99,8 @@ pub fn collect(program: &crate::ast::Program) -> Result<Layout, Diag> {
             vec!["a".to_string(), "e".to_string()],
             result_variants,
         ),
+        ("Json", vec![], json_variants),
+        ("JField", vec![], field_variants),
     ] {
         let adt_id = adts.len() as u32;
         adt_by_name.insert(name.to_string(), adt_id);

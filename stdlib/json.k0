@@ -1,0 +1,5 @@
+parseJson(s)=jsonParse(s);
+toJson(j)=jsonStringify(j);
+jsonFieldIn(fs,key)=let hits=filter(\f.match f{JField(k,v)=>k==key},fs);len(hits)==0?None:Some(match nth(hits,0){JField(k,v)=>v});
+jsonField(j,key)=match j{JObj(fs)=>jsonFieldIn(fs,key);_=>None};
+jsonIndex(j,i)=match j{JArr(xs)=>get(xs,i);_=>None};

@@ -1297,6 +1297,136 @@ fn fallible_builtins_and_system_helpers() {
 }
 
 #[test]
+fn stdlib_map_path_string_builtins_and_json() {
+    let ok_cases: &[(&str, &str)] = &[
+        (
+            r#"use "std/map";let m=mapFromList([Entry("a",1),Entry("b",2),Entry("a",3)]);mapGet(m,"a")"#,
+            "Some(3)\n",
+        ),
+        (
+            r#"use "std/map";let m=mapFromList([Entry("a",1),Entry("b",2),Entry("a",3)]);mapSize(m)"#,
+            "2\n",
+        ),
+        (
+            r#"use "std/map";let m=mapFromList([Entry("a",1),Entry("b",2),Entry("a",3)]);mapKeys(m)"#,
+            "[\"b\", \"a\"]\n",
+        ),
+        (
+            r#"use "std/map";let m=mapFromList([Entry("a",1),Entry("b",2),Entry("a",3)]);mapValues(m)"#,
+            "[2, 3]\n",
+        ),
+        (
+            r#"use "std/map";let m=mapFromList([Entry("a",1),Entry("b",2),Entry("a",3)]);mapRemove(m,"b")"#,
+            "Map([Entry(\"a\", 3)])\n",
+        ),
+        (
+            r#"use "std/option";optionOr(optionMap(\x.x+1,Some(1)),0)"#,
+            "2\n",
+        ),
+        (
+            r#"use "std/result";resultAndThen(\x.Ok(x+1),Ok(4))"#,
+            "Ok(5)\n",
+        ),
+        (r#"use "std/path";basename("/a/b.txt")"#, "\"b.txt\"\n"),
+        (r#"use "std/path";dirname("/a/b.txt")"#, "\"/a\"\n"),
+        (r#"use "std/path";extname("/a/b.txt")"#, "\".txt\"\n"),
+        (r#"use "std/path";pathJoin("a/","/b")"#, "\"a/b\"\n"),
+        (r#"replace("banana","na","X")"#, "\"baXX\"\n"),
+        (r#"upper("héllo")"#, "\"HÉLLO\"\n"),
+        (r#"lower("HÉLLO")"#, "\"héllo\"\n"),
+        (r#"repeat("ab",3)"#, "\"ababab\"\n"),
+        (r#"chr(65)"#, "\"A\"\n"),
+        (r#"ord("é")"#, "233\n"),
+        (
+            r#"[startsWith("hello","he"),endsWith("hello","lo"),contains("hello","ell")]"#,
+            "[true, true, true]\n",
+        ),
+        (
+            r#"match jsonParse("42"){Ok(JNum(n))=>n;Ok(_)=>0;Err(e)=>0}"#,
+            "42\n",
+        ),
+        (
+            r#"match jsonParse("[1,]"){Ok(v)=>false;Err(e)=>true}"#,
+            "true\n",
+        ),
+        (
+            r#"match jsonParse("1.5"){Ok(v)=>false;Err(e)=>true}"#,
+            "true\n",
+        ),
+        (
+            r#"match jsonParse("01"){Ok(v)=>false;Err(e)=>true}"#,
+            "true\n",
+        ),
+        (
+            r#"use "std/json";match jsonParse("{\"a\":[10,20]}"){Ok(v)=>match jsonField(v,"a"){Some(JArr(xs))=>match jsonIndex(JArr(xs),1){Some(JNum(n))=>n;_=>0};_=>0};Err(e)=>0}"#,
+            "20\n",
+        ),
+        (r#"match tryToInt("42"){Ok(n)=>n;Err(e)=>0}"#, "42\n"),
+    ];
+    for (src, want) in ok_cases {
+        let o = k0(&["eval", src]);
+        assert_eq!(o.code, 0, "src {src:?} stderr {:?}", o.stderr);
+        assert_eq!(o.stdout, *want, "src {src:?}");
+    }
+
+    let json_print = r##"match jsonParse("{\"a\":[1,true,null],\"b\":\"hi\\n\"}"){Ok(v)=>print(jsonStringify(v));Err(e)=>print("ERR: "++e)}"##;
+    let o = k0(&["eval", json_print]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "{\"a\":[1,true,null],\"b\":\"hi\\n\"}\n");
+
+    let json_print = r##"match jsonParse("{\"x\":\"\\u0041\\u00e9\\ud83d\\ude00\"}"){Ok(v)=>print(jsonStringify(v));Err(e)=>print("ERR: "++e)}"##;
+    let o = k0(&["eval", json_print]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "{\"x\":\"Aé😀\"}\n");
+
+    let deep = format!(
+        "match jsonParse(\"{}1{}\"){{Ok(v)=>false;Err(e)=>true}}",
+        "[".repeat(300),
+        "]".repeat(300)
+    );
+    let o = k0(&["eval", &deep]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "true\n");
+
+    for src in [
+        r#"chr(-1)"#,
+        r#"chr(55296)"#,
+        r#"ord("ab")"#,
+        r#"replace("a","","x")"#,
+    ] {
+        let o = k0(&["eval", "--json", src]);
+        assert_eq!(o.code, 1, "src {src:?}");
+        assert_eq!(err_code(&o), "E0410", "src {src:?}");
+    }
+}
+
+#[test]
+fn stdlib_directory_helpers_roundtrip() {
+    let t = Tmp::new();
+    let dir = t.path("newdir");
+    let prog = r#"use "std/path";
+let d=nth(argv(),0);
+match tryMakeDir(d){Ok(u)=>match tryWriteFile(pathJoin(d,"a.txt"),"hi"){Ok(u)=>match tryReadDir(d){Ok(xs)=>match tryRemoveFile(pathJoin(d,"a.txt")){Ok(u)=>match tryRemoveDir(d){Ok(u)=>print(show(xs));Err(e)=>print(e)};Err(e)=>print(e)};Err(e)=>print(e)};Err(e)=>print(e)};Err(e)=>print(e)}"#;
+    let o = k0(&["eval", prog, "--", &dir]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "[\"a.txt\"]\n");
+    assert!(
+        !Path::new(&dir).exists(),
+        "temporary directory was not removed"
+    );
+
+    let o = k0(&["eval", r#"exists("/no/such/k0-file-xyz")"#]);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.stdout, "false\n");
+    let o = k0(&[
+        "eval",
+        r#"match tryCurrentDir(){Ok(p)=>slen(p)>0;Err(e)=>false}"#,
+    ]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "true\n");
+}
+
+#[test]
 fn test_runner_discovers_files_and_reports_results() {
     let t = Tmp::new();
     let suite = t.dir.join("suite");
@@ -1496,7 +1626,24 @@ fn spec_is_complete_and_json_is_machine_readable() {
             "tryWriteFile",
             "get",
             "eprint",
-            "getEnv"
+            "getEnv",
+            "replace",
+            "startsWith",
+            "endsWith",
+            "contains",
+            "upper",
+            "lower",
+            "repeat",
+            "chr",
+            "ord",
+            "tryReadDir",
+            "tryMakeDir",
+            "tryRemoveFile",
+            "tryRemoveDir",
+            "tryCurrentDir",
+            "exists",
+            "jsonParse",
+            "jsonStringify"
         ]
     );
     for b in builtins {
