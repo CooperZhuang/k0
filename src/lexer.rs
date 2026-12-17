@@ -10,6 +10,7 @@ pub enum Tok {
     True,
     False,
     Let,
+    Use,
     LParen,
     RParen,
     LBracket,
@@ -48,6 +49,7 @@ impl Tok {
             Tok::True => "keyword `true`".to_string(),
             Tok::False => "keyword `false`".to_string(),
             Tok::Let => "keyword `let`".to_string(),
+            Tok::Use => "keyword `use`".to_string(),
             Tok::LParen => "`(`".to_string(),
             Tok::RParen => "`)`".to_string(),
             Tok::LBracket => "`[`".to_string(),
@@ -116,6 +118,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                 "true" => Tok::True,
                 "false" => Tok::False,
                 "let" => Tok::Let,
+                "use" => Tok::Use,
                 _ => Tok::Ident(word.to_string()),
             };
             out.push(Token {

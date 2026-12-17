@@ -3,7 +3,7 @@
 use crate::builtins::Builtin;
 use crate::diag::{Diag, Source, Span};
 
-pub const BYTECODE_VERSION: u32 = 1;
+pub const BYTECODE_VERSION: u32 = 2;
 pub const MAGIC: &[u8; 4] = b"K0BC";
 pub const MAX_LIST_LEN: usize = 1_000_000;
 pub const MAX_ARGC: u32 = 1024;
@@ -195,8 +195,9 @@ pub struct FnProto {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
-    pub source_name: String,
-    pub source: String,
+    /// All source files in load order. Spans in `locations` are global byte
+    /// offsets into the concatenation of these files (no separators).
+    pub sources: Vec<(String, String)>,
     pub constants: Vec<Constant>,
     pub protos: Vec<FnProto>,
     pub globals: Vec<String>,
@@ -220,8 +221,11 @@ impl Module {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         put_u32(&mut out, BYTECODE_VERSION);
-        put_bytes(&mut out, self.source_name.as_bytes());
-        put_bytes(&mut out, self.source.as_bytes());
+        put_u32(&mut out, self.sources.len() as u32);
+        for (name, text) in &self.sources {
+            put_bytes(&mut out, name.as_bytes());
+            put_bytes(&mut out, text.as_bytes());
+        }
         put_u32(&mut out, self.constants.len() as u32);
         for c in &self.constants {
             match c {
@@ -270,6 +274,11 @@ impl Module {
         out
     }
 
+    #[cfg(test)]
+    pub fn source_len(&self) -> usize {
+        self.sources.iter().map(|(_, t)| t.len()).sum()
+    }
+
     pub fn deserialize(data: &[u8]) -> Result<Module, Diag> {
         let mut rd = Reader::new(data);
         let magic = rd.take(4)?;
@@ -288,8 +297,13 @@ impl Module {
                 ),
             ));
         }
-        let source_name = rd.string()?;
-        let source = rd.string()?;
+        let nsrc = rd.u32()?;
+        let mut sources = Vec::new();
+        for _ in 0..nsrc {
+            let name = rd.string()?;
+            let text = rd.string()?;
+            sources.push((name, text));
+        }
         let nconsts = rd.u32()?;
         let mut constants = Vec::new();
         for _ in 0..nconsts {
@@ -367,8 +381,7 @@ impl Module {
             )));
         }
         let module = Module {
-            source_name,
-            source,
+            sources,
             constants,
             protos,
             globals,
@@ -431,6 +444,10 @@ pub fn validate(m: &Module) -> Result<(), Diag> {
     if m.protos.is_empty() {
         return bad("module has no functions".to_string());
     }
+    let source_len: usize = m.sources.iter().map(|(_, t)| t.len()).sum();
+    if m.sources.is_empty() {
+        return bad("module has no source files".to_string());
+    }
     let main = &m.protos[0];
     if main.arity != 0 || main.num_captures != 0 {
         return bad("main function must have arity 0 and no captures".to_string());
@@ -476,7 +493,7 @@ pub fn validate(m: &Module) -> Result<(), Diag> {
             ));
         }
         for sp in &p.locations {
-            if sp.start > sp.end || sp.end > m.source.len() {
+            if sp.start > sp.end || sp.end > source_len {
                 return bad(format!("function {pi} has a location outside the source"));
             }
         }
@@ -550,7 +567,7 @@ fn const_text(c: &Constant) -> String {
 }
 
 pub fn disassemble(m: &Module) -> String {
-    let src = Source::new(m.source_name.clone(), m.source.clone());
+    let src = Source::from_files(m.sources.iter().cloned());
     let mut out = String::new();
     out.push_str("constants:\n");
     for (i, c) in m.constants.iter().enumerate() {
@@ -711,7 +728,7 @@ mod tests {
 
         // Location outside the embedded source.
         let mut m = module_of("1+2");
-        m.protos[0].locations[0].end = m.source.len() + 1;
+        m.protos[0].locations[0].end = m.source_len() + 1;
         assert_eq!(validate(&m).unwrap_err().code, "E0503");
 
         // Unknown builtin id in the constant pool.

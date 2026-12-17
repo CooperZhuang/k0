@@ -1,0 +1,1 @@
+words(s)=filter(\w.slen(w)>0,split(s," "));

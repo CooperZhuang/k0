@@ -5,6 +5,7 @@ mod compiler;
 mod diag;
 mod format;
 mod lexer;
+mod modules;
 mod parser;
 mod spec;
 mod types;
@@ -141,10 +142,15 @@ fn has_help(args: &[String]) -> bool {
     args.iter().any(|a| a == "--help" || a == "-h")
 }
 
-fn build_module(name: &str, text: &str) -> Result<bytecode::Module, diag::Diag> {
-    let program = parser::parse(text)?;
-    types::check_program(&program)?;
-    let module = compiler::compile(&program, name, text)?;
+fn compile_loaded(loaded: &modules::Loaded) -> Result<bytecode::Module, diag::Diag> {
+    types::check_program(&loaded.program)?;
+    let sources: Vec<(String, String)> = loaded
+        .source
+        .files
+        .iter()
+        .map(|f| (f.name.clone(), f.text.clone()))
+        .collect();
+    let module = compiler::compile_with_sources(&loaded.program, sources)?;
     bytecode::validate(&module)?;
     Ok(module)
 }
@@ -252,10 +258,13 @@ fn cmd_run(rest: &[String], eval: bool) -> i32 {
     };
 
     let (module, source) = if eval {
-        let src = Source::new("<eval>", parsed.target.clone());
-        match build_module("<eval>", &parsed.target) {
-            Ok(m) => (m, src),
-            Err(d) => return report_error(&d, Some(&src), parsed.json, 2),
+        let loaded = match modules::load("<eval>", &parsed.target) {
+            Ok(l) => l,
+            Err(e) => return report_error(&e.diag, Some(&e.source), parsed.json, 2),
+        };
+        match compile_loaded(&loaded) {
+            Ok(m) => (m, loaded.source),
+            Err(d) => return report_error(&d, Some(&loaded.source), parsed.json, 2),
         }
     } else if is_bytecode_path(&parsed.target) {
         let bytes = match std::fs::read(&parsed.target) {
@@ -273,17 +282,20 @@ fn cmd_run(rest: &[String], eval: bool) -> i32 {
             Ok(m) => m,
             Err(d) => return report_error(&d, None, parsed.json, 2),
         };
-        let src = Source::new(module.source_name.clone(), module.source.clone());
+        let src = Source::from_files(module.sources.clone());
         (module, src)
     } else {
         let text = match read_source_file(&parsed.target, parsed.json) {
             Ok(t) => t,
             Err(c) => return c,
         };
-        let src = Source::new(parsed.target.clone(), text.clone());
-        match build_module(&parsed.target, &text) {
-            Ok(m) => (m, src),
-            Err(d) => return report_error(&d, Some(&src), parsed.json, 2),
+        let loaded = match modules::load(&parsed.target, &text) {
+            Ok(l) => l,
+            Err(e) => return report_error(&e.diag, Some(&e.source), parsed.json, 2),
+        };
+        match compile_loaded(&loaded) {
+            Ok(m) => (m, loaded.source),
+            Err(d) => return report_error(&d, Some(&loaded.source), parsed.json, 2),
         }
     };
 
@@ -340,12 +352,12 @@ fn cmd_check(rest: &[String]) -> i32 {
         Ok(t) => t,
         Err(c) => return c,
     };
-    let src = Source::new(file.clone(), text.clone());
-    let program = match parser::parse(&text) {
-        Ok(p) => p,
-        Err(d) => return report_error(&d, Some(&src), json, 2),
+    let loaded = match modules::load(&file, &text) {
+        Ok(l) => l,
+        Err(e) => return report_error(&e.diag, Some(&e.source), json, 2),
     };
-    match types::check_program(&program) {
+    let src = loaded.source;
+    match types::check_program(&loaded.program) {
         Ok(report) => {
             if json {
                 let mut s = String::from("{\"ok\":true,\"defs\":[");
@@ -383,12 +395,12 @@ fn cmd_types(rest: &[String]) -> i32 {
         Ok(t) => t,
         Err(c) => return c,
     };
-    let src = Source::new(file.clone(), text.clone());
-    let program = match parser::parse(&text) {
-        Ok(p) => p,
-        Err(d) => return report_error(&d, Some(&src), false, 2),
+    let loaded = match modules::load(file, &text) {
+        Ok(l) => l,
+        Err(e) => return report_error(&e.diag, Some(&e.source), false, 2),
     };
-    match types::check_program(&program) {
+    let src = loaded.source;
+    match types::check_program(&loaded.program) {
         Ok(report) => {
             for (name, ty) in &report.defs {
                 println!("{name} : {ty}");
@@ -484,10 +496,13 @@ fn cmd_compile(rest: &[String]) -> i32 {
         Ok(t) => t,
         Err(c) => return c,
     };
-    let src = Source::new(file.clone(), text.clone());
-    let module = match build_module(&file, &text) {
+    let loaded = match modules::load(&file, &text) {
+        Ok(l) => l,
+        Err(e) => return report_error(&e.diag, Some(&e.source), false, 2),
+    };
+    let module = match compile_loaded(&loaded) {
         Ok(m) => m,
-        Err(d) => return report_error(&d, Some(&src), false, 2),
+        Err(d) => return report_error(&d, Some(&loaded.source), false, 2),
     };
     let out = out.unwrap_or_else(|| {
         let mut p = PathBuf::from(&file);
@@ -520,10 +535,10 @@ fn load_dis_module(path: &str) -> Result<bytecode::Module, Box<(diag::Diag, Opti
                 None,
             ))
         })?;
-        let src = Source::new(path.to_string(), text.clone());
-        match build_module(path, &text) {
+        let loaded = modules::load(path, &text).map_err(|e| Box::new((e.diag, Some(e.source))))?;
+        match compile_loaded(&loaded) {
             Ok(m) => Ok(m),
-            Err(d) => Err(Box::new((d, Some(src)))),
+            Err(d) => Err(Box::new((d, Some(loaded.source)))),
         }
     }
 }

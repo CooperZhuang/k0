@@ -65,32 +65,34 @@ impl Diag {
     }
 }
 
-/// Maps byte offsets to 1-based line/column pairs.
+/// One source file inside a [`Source`] map. `base` is the global byte offset
+/// where this file starts, so all AST spans and bytecode debug locations stay
+/// plain `Span { start, end }` values.
 #[derive(Clone, Debug)]
-pub struct Source {
+pub struct SourceFile {
     pub name: String,
     pub text: String,
+    pub base: usize,
     line_starts: Vec<usize>,
 }
 
-impl Source {
-    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Source {
-        let text = text.into();
+impl SourceFile {
+    fn new(name: String, text: String, base: usize) -> SourceFile {
         let mut line_starts = vec![0usize];
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' {
                 line_starts.push(i + 1);
             }
         }
-        Source {
-            name: name.into(),
+        SourceFile {
+            name,
             text,
+            base,
             line_starts,
         }
     }
 
-    /// 1-based (line, column). Column counts Unicode scalar values.
-    pub fn line_col(&self, offset: usize) -> (usize, usize) {
+    fn local_line_col(&self, offset: usize) -> (usize, usize) {
         let mut off = offset.min(self.text.len());
         while off > 0 && !self.text.is_char_boundary(off) {
             off -= 1;
@@ -104,8 +106,8 @@ impl Source {
         (line_idx + 1, col)
     }
 
-    /// Text of a 1-based line, without the trailing newline.
-    pub fn line_text(&self, line: usize) -> Option<&str> {
+    /// Text of a 1-based local line, without the trailing newline.
+    fn line_text(&self, line: usize) -> Option<&str> {
         if line == 0 || line > self.line_starts.len() {
             return None;
         }
@@ -120,17 +122,100 @@ impl Source {
         }
         Some(&self.text[start..end])
     }
+}
 
-    /// End column (exclusive, 1-based) for a span on its starting line.
+/// Maps global byte offsets to files and 1-based local line/column pairs.
+/// A single-file source is just a map with one file at base 0.
+#[derive(Clone, Debug, Default)]
+pub struct Source {
+    pub files: Vec<SourceFile>,
+    pub total_len: usize,
+}
+
+impl Source {
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Source {
+        let mut s = Source::default();
+        s.add_file(name, text);
+        s
+    }
+
+    pub fn from_files<I: IntoIterator<Item = (String, String)>>(files: I) -> Source {
+        let mut s = Source::default();
+        for (name, text) in files {
+            s.add_file(name, text);
+        }
+        s
+    }
+
+    /// Append a file and return its global base offset.
+    pub fn add_file(&mut self, name: impl Into<String>, text: impl Into<String>) -> usize {
+        let base = self.total_len;
+        let text = text.into();
+        self.total_len += text.len();
+        self.files.push(SourceFile::new(name.into(), text, base));
+        base
+    }
+
+    /// Find the file containing `offset` and the file-local offset.
+    pub fn locate(&self, offset: usize) -> Option<(&SourceFile, usize)> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let offset = offset.min(self.total_len);
+        let idx = match self.files.binary_search_by_key(&offset, |f| f.base) {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        };
+        let f = &self.files[idx];
+        Some((f, offset.saturating_sub(f.base).min(f.text.len())))
+    }
+
+    fn start_file(&self, span: Span) -> Option<(&SourceFile, usize)> {
+        // A span that starts at total_len (e.g. EOF diagnostic with an empty
+        // trailing range) belongs to the last file.
+        if self.files.is_empty() {
+            return None;
+        }
+        let offset = span.start.min(self.total_len);
+        let idx = match self.files.binary_search_by_key(&offset, |f| f.base) {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        };
+        let f = &self.files[idx];
+        Some((f, offset.saturating_sub(f.base).min(f.text.len())))
+    }
+
+    /// 1-based (local line, local column) for a global byte offset.
+    pub fn line_col(&self, offset: usize) -> (usize, usize) {
+        match self.locate(offset) {
+            Some((f, local)) => f.local_line_col(local),
+            None => (1, 1),
+        }
+    }
+
+    /// End column (exclusive, 1-based) for a span, interpreted inside the
+    /// file where the span starts.
+    pub fn span_end_line_col(&self, span: Span) -> (usize, usize) {
+        let Some((f, _start_local)) = self.start_file(span) else {
+            return (1, 1);
+        };
+        let end_global = span.end.max(span.start).min(f.base + f.text.len());
+        let end_local = end_global.saturating_sub(f.base).min(f.text.len());
+        f.local_line_col(end_local)
+    }
+
     pub fn span_end_col(&self, span: Span) -> usize {
-        let start = span.start.min(self.text.len());
-        let (line, _) = self.line_col(start);
-        let end = span.end.min(self.text.len()).max(start);
-        let (end_line, end_col) = self.line_col(end);
+        let Some((f, start_local)) = self.start_file(span) else {
+            return 1;
+        };
+        let (line, _) = f.local_line_col(start_local);
+        let (end_line, end_col) = self.span_end_line_col(span);
         if end_line == line {
             end_col
         } else {
-            let line_len = self.line_text(line).map(|s| s.chars().count()).unwrap_or(0);
+            let line_len = f.line_text(line).map(|s| s.chars().count()).unwrap_or(0);
             line_len + 1
         }
     }
@@ -139,11 +224,13 @@ impl Source {
 pub fn render_diag(diag: &Diag, source: Option<&Source>) -> String {
     let mut out = String::new();
     out.push_str(&format!("error[{}]: {}\n", diag.code, diag.message));
-    if let (Some(span), Some(src)) = (diag.span, source) {
-        let (line, col) = src.line_col(span.start);
-        out.push_str(&format!(" --> {}:{}:{}\n", src.name, line, col));
+    if let (Some(span), Some(src)) = (diag.span, source)
+        && let Some((file, local)) = src.start_file(span)
+    {
+        let (line, col) = file.local_line_col(local);
+        out.push_str(&format!(" --> {}:{}:{}\n", file.name, line, col));
         let width = line.to_string().len().max(1);
-        if let Some(text) = src.line_text(line) {
+        if let Some(text) = file.line_text(line) {
             out.push_str(&format!("{} |\n", " ".repeat(width)));
             out.push_str(&format!("{} | {}\n", line, text));
             let end_col = src.span_end_col(span);
@@ -161,8 +248,6 @@ pub fn render_diag(diag: &Diag, source: Option<&Source>) -> String {
                 "^".repeat(caret_len)
             ));
         }
-    } else if let Some(span) = diag.span {
-        let _ = span;
     }
     for note in &diag.notes {
         out.push_str(&format!(" = {note}\n"));
@@ -170,10 +255,13 @@ pub fn render_diag(diag: &Diag, source: Option<&Source>) -> String {
     if !diag.trace.is_empty() {
         for frame in &diag.trace {
             let loc = match (frame.span, source) {
-                (Some(s), Some(src)) => {
-                    let (l, c) = src.line_col(s.start);
-                    format!(" ({}:{}:{})", src.name, l, c)
-                }
+                (Some(s), Some(src)) => match src.locate(s.start) {
+                    Some((file, local)) => {
+                        let (l, c) = file.local_line_col(local);
+                        format!(" ({}:{}:{})", file.name, l, c)
+                    }
+                    None => String::new(),
+                },
                 _ => String::new(),
             };
             out.push_str(&format!("  at {}{}\n", frame.function, loc));
@@ -207,15 +295,19 @@ pub fn diag_json(diag: &Diag, source: Option<&Source>) -> String {
         json_escape(diag.code),
         json_escape(&diag.message)
     ));
-    if let (Some(span), Some(src)) = (diag.span, source) {
-        let (line, col) = src.line_col(span.start);
-        let (end_line, end_col) = src.line_col(span.end);
+    if let (Some(span), Some(src)) = (diag.span, source)
+        && let Some((file, local)) = src.start_file(span)
+    {
+        let (line, col) = file.local_line_col(local);
+        let (end_line, end_col) = src.span_end_line_col(span);
         out.push_str(&format!(
-            ",\"line\":{},\"col\":{},\"endLine\":{},\"endCol\":{}",
-            line, col, end_line, end_col
+            ",\"file\":{},\"line\":{},\"col\":{},\"endLine\":{},\"endCol\":{}",
+            json_escape(&file.name),
+            line,
+            col,
+            end_line,
+            end_col
         ));
-    } else if let Some(span) = diag.span {
-        let _ = span;
     }
     if !diag.notes.is_empty() {
         out.push_str(",\"notes\":[");
@@ -234,9 +326,16 @@ pub fn diag_json(diag: &Diag, source: Option<&Source>) -> String {
                 out.push(',');
             }
             out.push_str(&format!("{{\"function\":{}", json_escape(&frame.function)));
-            if let (Some(span), Some(src)) = (frame.span, source) {
-                let (line, col) = src.line_col(span.start);
-                out.push_str(&format!(",\"line\":{},\"col\":{}", line, col));
+            if let (Some(span), Some(src)) = (frame.span, source)
+                && let Some((file, local)) = src.locate(span.start)
+            {
+                let (line, col) = file.local_line_col(local);
+                out.push_str(&format!(
+                    ",\"file\":{},\"line\":{},\"col\":{}",
+                    json_escape(&file.name),
+                    line,
+                    col
+                ));
             }
             out.push('}');
         }

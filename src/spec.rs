@@ -222,6 +222,26 @@ pub const ERRORS: &[ErrorDoc] = &[
         title: "malformed bytecode",
         detail: "The .k0c structure failed validation: truncated data, bad counts, unknown opcodes, out-of-range indices or jumps, bad locations, or trailing bytes. Recompile from source; do not edit binary artifacts.",
     },
+    ErrorDoc {
+        code: "E0601",
+        title: "module not found",
+        detail: "A `use \"path\";` import could not be resolved relative to the importing file, or the file could not be read as UTF-8. Filesystem imports are relative to the importing file; the `.k0` suffix may be omitted.",
+    },
+    ErrorDoc {
+        code: "E0602",
+        title: "import cycle",
+        detail: "The import graph contains a cycle. A module cannot transitively import itself; the diagnostic lists the cycle. Remove one of the imports.",
+    },
+    ErrorDoc {
+        code: "E0603",
+        title: "import nesting too deep",
+        detail: "Imports are nested more than 64 modules deep from the entry file. This is a fixed implementation limit; flatten the import graph.",
+    },
+    ErrorDoc {
+        code: "E0604",
+        title: "unknown standard module",
+        detail: "A `use \"std/...\";` path does not match any standard module embedded in this build. Check the spelling; `std/` is reserved for embedded modules and is not read from the filesystem.",
+    },
 ];
 
 pub fn find_error(code: &str) -> Option<&'static ErrorDoc> {

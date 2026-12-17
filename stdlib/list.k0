@@ -1,0 +1,5 @@
+take(n,xs)=len(xs)<=n?xs:slice(xs,0,n);
+drop(n,xs)=len(xs)<=n?[]:slice(xs,n,len(xs));
+last(xs)=nth(xs,len(xs)-1);
+any(f,xs)=len(filter(f,xs))>0;
+all(f,xs)=len(filter(f,xs))==len(xs);

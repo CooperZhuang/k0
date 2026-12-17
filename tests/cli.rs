@@ -884,6 +884,161 @@ fn blocks_sequence_effects_and_scope() {
 }
 
 #[test]
+fn modules_import_files_and_embedded_std() {
+    let t = Tmp::new();
+    let lib = t.dir.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("math.k0"), "square(x)=x*x;\n").unwrap();
+    fs::write(
+        lib.join("more.k0"),
+        "use \"math.k0\";\nplusOne(x)=square(x)+1;\n",
+    )
+    .unwrap();
+    let main = t.file(
+        "main.k0",
+        "use \"lib/more.k0\";\nuse \"lib/math\";\nprint(plusOne(4));\nprint(square(3))",
+    );
+    let o = k0(&["run", &main]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "17\n9\n");
+
+    let o = k0(&["check", "--json", &main]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    let j = json_out(&o);
+    let names: Vec<&str> = j
+        .get("defs")
+        .and_then(J::arr)
+        .unwrap()
+        .iter()
+        .map(|d| d.get("name").and_then(J::str).unwrap())
+        .collect();
+    assert!(names.contains(&"square"));
+    assert!(names.contains(&"plusOne"));
+    assert_eq!(j.get("result").and_then(J::str), Some("()"));
+
+    // The formatter keeps and canonicalizes use items without loading them.
+    let f = t.file("fmt.k0", "use   \"lib/math.k0\" ;\n x = 1 ; x");
+    let o = k0(&["fmt", &f]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "use\"lib/math.k0\";x=1;x\n");
+
+    // A compiled .k0c embeds all loaded sources and is self-contained.
+    let out = t.path("main.k0c");
+    let o = k0(&["compile", "-o", &out, &main]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    fs::remove_dir_all(&lib).unwrap();
+    let o = k0(&["run", &out]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "17\n9\n");
+
+    // Embedded standard modules: both `std/list` and `std/list.k0` spellings.
+    let s = t.file(
+        "stduse.k0",
+        "use \"std/list.k0\";\nuse \"std/str\";\nprint(take(2,[1,2,3]));\nprint(words(\"a  b c\"));\nprint(any(\\x.x>2,[1,2,3]));\nprint(all(\\x.x>0,[1,2,3]));\nprint(drop(1,[1,2,3]));\nprint(last([4,5]))",
+    );
+    let o = k0(&["run", &s]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    assert_eq!(
+        o.stdout,
+        "[1, 2]\n[\"a\", \"b\", \"c\"]\ntrue\ntrue\n[2, 3]\n5\n"
+    );
+}
+
+#[test]
+fn module_errors_and_multi_file_diagnostics() {
+    let t = Tmp::new();
+    // Cycle A -> B -> A.
+    let a = t.file("a.k0", "use \"b.k0\";\na(x)=x;\n");
+    t.file("b.k0", "use \"a.k0\";\nb(x)=x;\n");
+    let o = k0(&["check", "--json", &a]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0602");
+    let j = json_out(&o);
+    assert!(j.get("error").unwrap().get("file").is_some());
+    assert!(
+        j.get("error")
+            .unwrap()
+            .get("message")
+            .and_then(J::str)
+            .unwrap()
+            .contains("import cycle")
+    );
+
+    let missing = t.file("missing.k0", "use \"nope.k0\";\n1\n");
+    let o = k0(&["check", "--json", &missing]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0601");
+    let j = json_out(&o);
+    let e = j.get("error").unwrap();
+    assert_eq!(e.get("file").and_then(J::str), Some(missing.as_str()));
+    assert_eq!(e.get("line").and_then(J::num), Some(1.0));
+
+    let unknown = t.file("unknown.k0", "use \"std/nope\";\n1\n");
+    let o = k0(&["check", "--json", &unknown]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0604");
+
+    // Duplicate exported names are diagnosed at the second definition's file.
+    t.file("one.k0", "x=1;\n");
+    t.file("two.k0", "x=2;\n");
+    let dup = t.file("dup.k0", "use \"one.k0\";\nuse \"two.k0\";\n1\n");
+    let o = k0(&["check", "--json", &dup]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0206");
+    let j = json_out(&o);
+    let file = j
+        .get("error")
+        .and_then(|e| e.get("file"))
+        .and_then(J::str)
+        .unwrap();
+    assert!(file.ends_with("two.k0"), "{file}");
+
+    // Type errors in an imported module point at that module's source, not the
+    // entry file.
+    t.file("broken.k0", "broken(x)=x+true;\n");
+    let usebroken = t.file("usebroken.k0", "use \"broken.k0\";\nbroken(1)\n");
+    let o = k0(&["run", "--json", &usebroken]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0202");
+    let j = json_out(&o);
+    let e = j.get("error").unwrap();
+    assert!(
+        e.get("file")
+            .and_then(J::str)
+            .unwrap()
+            .ends_with("broken.k0")
+    );
+    assert_eq!(e.get("line").and_then(J::num), Some(1.0));
+
+    // Missing .k0 extension is accepted for filesystem imports but imports
+    // are relative to the importing module, not to the process CWD.
+    let sub = t.dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("util.k0"), "helper(x)=x+10;\n").unwrap();
+    fs::write(sub.join("mid.k0"), "use \"util\";\nmid(x)=helper(x)+1;\n").unwrap();
+    let rel = t.file("rel.k0", "use \"sub/mid\";\nmid(5)\n");
+    let o = k0(&["run", &rel]);
+    assert_eq!(o.code, 0, "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "16\n");
+
+    // Import nesting is bounded with a diagnostic (no Rust stack overflow).
+    let chain = t.dir.join("chain");
+    fs::create_dir_all(&chain).unwrap();
+    for i in 0..70 {
+        let body = if i == 69 {
+            "leaf(x)=x;\n".to_string()
+        } else {
+            format!("use \"c{}.k0\";\n", i + 1)
+        };
+        fs::write(chain.join(format!("c{i}.k0")), body).unwrap();
+    }
+    let deep = chain.join("c0.k0");
+    let o = k0(&["check", "--json", deep.to_str().unwrap()]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0603");
+}
+
+#[test]
 fn builtin_values_and_higher_order_functions() {
     let cases: &[(&str, &str)] = &[
         ("len([1,2])", "2\n"),
@@ -1082,7 +1237,7 @@ fn explain_and_error_registry_cover_each_other() {
         .filter(|c| c.starts_with('E'))
         .collect();
     assert!(listed.contains(&"E0202"));
-    assert_eq!(listed.len(), 32);
+    assert_eq!(listed.len(), 36);
     let o = k0(&["explain", "E9999"]);
     assert_eq!(o.code, 2);
 

@@ -52,6 +52,11 @@ pub fn format_program(p: &Program) -> String {
                 }
             }
             Item::Expr(e) => pr.expr(e),
+            Item::Use { path, .. } => {
+                pr.tok("use");
+                let quoted = quote_str(path);
+                pr.tok(&quoted);
+            }
         }
     }
     pr.out

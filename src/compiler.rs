@@ -14,7 +14,17 @@ const MAX_CONSTANTS: usize = 1_000_000;
 const MAX_PROTOS: usize = 1_000_000;
 const MAX_GLOBALS: usize = 1_000_000;
 
+#[cfg(test)]
 pub fn compile(program: &Program, source_name: &str, source: &str) -> Result<Module, Diag> {
+    compile_with_sources(program, vec![(source_name.to_string(), source.to_string())])
+}
+
+/// Compile a flat program whose spans are global offsets into the concatenation
+/// of `sources` (in this order). Used by the multi-file loader and by `compile`.
+pub fn compile_with_sources(
+    program: &Program,
+    sources: Vec<(String, String)>,
+) -> Result<Module, Diag> {
     let mut c = Compiler {
         constants: Vec::new(),
         const_map: HashMap::new(),
@@ -37,6 +47,7 @@ pub fn compile(program: &Program, source_name: &str, source: &str) -> Result<Mod
     let main_last_span = match program.items.last() {
         Some(Item::Def { expr, .. }) => expr.span,
         Some(Item::Expr(e)) => e.span,
+        Some(Item::Use { span, .. }) => *span,
         None => Span::zero(),
     };
     let has_value = matches!(program.items.last(), Some(Item::Expr(_)));
@@ -68,8 +79,7 @@ pub fn compile(program: &Program, source_name: &str, source: &str) -> Result<Mod
         }
     }
     Ok(Module {
-        source_name: source_name.to_string(),
-        source: source.to_string(),
+        sources,
         constants: c.constants,
         protos,
         globals: c.global_names,
@@ -346,6 +356,9 @@ impl Compiler {
                     if !is_last {
                         self.emit(Op::Pop, e.span)?;
                     }
+                }
+                Item::Use { .. } => {
+                    // Resolved and stripped by the module loader.
                 }
             }
         }

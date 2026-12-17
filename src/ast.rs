@@ -106,6 +106,11 @@ pub enum Item {
         expr: Expr,
     },
     Expr(Expr),
+    /// `use "path"` — resolved and removed by the module loader before type checking.
+    Use {
+        path: String,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +127,7 @@ pub fn ast_depth_violation(program: &Program, max_depth: usize) -> Option<Span> 
         let e = match item {
             Item::Def { expr, .. } => expr,
             Item::Expr(e) => e,
+            Item::Use { .. } => continue,
         };
         stack.push((e, 1));
     }
@@ -277,6 +283,7 @@ pub fn items_eq(a: &[Item], b: &[Item]) -> bool {
                 },
             ) => n1 == n2 && expr_eq(e1, e2),
             (Item::Expr(e1), Item::Expr(e2)) => expr_eq(e1, e2),
+            (Item::Use { path: p1, .. }, Item::Use { path: p2, .. }) => p1 == p2,
             _ => false,
         })
 }

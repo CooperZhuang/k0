@@ -72,6 +72,9 @@ pub fn check_program(program: &Program) -> Result<TypeReport, Diag> {
             Item::Expr(e) => {
                 last_ty = inf.infer_expr(e)?;
             }
+            Item::Use { .. } => {
+                // The loader removes use declarations before type checking.
+            }
         }
     }
     let result = if matches!(program.items.last(), Some(Item::Expr(_))) {

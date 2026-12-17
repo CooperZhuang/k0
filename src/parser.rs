@@ -174,6 +174,21 @@ impl Parser {
     }
 
     fn parse_item(&mut self) -> Result<Item, Diag> {
+        // use "path" (no semicolon here; the program loop consumes item separators)
+        if matches!(self.tok(), Tok::Use) {
+            let kw = self.bump();
+            return match self.tok().clone() {
+                Tok::Str(path) => {
+                    let end = self.span().end;
+                    self.bump();
+                    Ok(Item::Use {
+                        path,
+                        span: Span::new(kw.span.start, end),
+                    })
+                }
+                _ => Err(self.expected("quoted module path after `use`")),
+            };
+        }
         // name = expr
         if matches!(self.tok(), Tok::Ident(_)) && matches!(self.tok_at(self.pos + 1), Tok::Equals) {
             let (name, name_span) = self.expect_ident("definition name")?;
