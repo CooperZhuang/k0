@@ -140,7 +140,7 @@ pub fn emit_c(program: &Program) -> Result<String, Diag> {
     let mut out = String::from(PROLOGUE);
     for f in &functions {
         out.push_str(&format!(
-            "static int64_t k0_{}({});\n",
+            "static int64_t k0_fn_{}({});\n",
             f.name,
             f.params
                 .iter()
@@ -152,7 +152,7 @@ pub fn emit_c(program: &Program) -> Result<String, Diag> {
     out.push('\n');
     for f in &functions {
         out.push_str(&format!(
-            "static int64_t k0_{}({}) {{\n",
+            "static int64_t k0_fn_{}({}) {{\n",
             f.name,
             f.params
                 .iter()
@@ -217,7 +217,7 @@ impl<'a> Aot<'a> {
                 for a in args {
                     rendered.push(self.c_expr(a, env)?);
                 }
-                Ok(format!("k0_{}({})", name, rendered.join(", ")))
+                Ok(format!("k0_fn_{}({})", name, rendered.join(", ")))
             }
             ExprKind::Unary { op, operand } => {
                 let a = self.c_expr(operand, env)?;
@@ -296,6 +296,24 @@ impl<'a> Aot<'a> {
                 self.tail_expr(f, else_branch, env, out)?;
                 out.push_str("}\n");
                 Ok(())
+            }
+            ExprKind::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } => {
+                let left = self.c_expr(lhs, env)?;
+                out.push_str(&format!("if (!({left})) {{ return 0; }}\n"));
+                self.tail_expr(f, rhs, env, out)
+            }
+            ExprKind::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+            } => {
+                let left = self.c_expr(lhs, env)?;
+                out.push_str(&format!("if (({left})) {{ return 1; }}\n"));
+                self.tail_expr(f, rhs, env, out)
             }
             ExprKind::Call { args, .. }
                 if self.is_self_tail_call(f, expr) && !env.contains_key(f.name) =>

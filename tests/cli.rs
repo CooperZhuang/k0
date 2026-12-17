@@ -1278,7 +1278,7 @@ fn aot_numeric_subset_prototype() {
     let o = k0(&["aot", "-o", &cf, &src]);
     assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
     let c = fs::read_to_string(&cf).unwrap();
-    assert!(c.contains("static int64_t k0_fib"), "{}", c);
+    assert!(c.contains("static int64_t k0_fn_fib"), "{}", c);
     assert!(c.contains("int main(void)"));
     assert!(c.contains("k0_add("));
 
@@ -1288,6 +1288,26 @@ fn aot_numeric_subset_prototype() {
         assert_eq!(o.code, 2, "source {bad:?}");
         assert!(o.stderr.contains("E0504"), "{}", o.stderr);
     }
+
+    // A user function named `add` must not collide with the generated helper.
+    let add_src = t.file("add.k0", "add(a,b)=a+b;add(1,2)\n");
+    let add_c = t.path("add.c");
+    let o = k0(&["aot", "-o", &add_c, &add_src]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    let add_text = fs::read_to_string(&add_c).unwrap();
+    assert!(
+        add_text.contains("static int64_t k0_fn_add"),
+        "{}",
+        add_text
+    );
+
+    // Tail-position && / || must lower self tail calls, not rely on C TCO.
+    let or_src = t.file("or_tail.k0", "f(n)=n==0||f(n-1);f(1000000)?1:0\n");
+    let or_c = t.path("or_tail.c");
+    let o = k0(&["aot", "-o", &or_c, &or_src]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    let or_text = fs::read_to_string(&or_c).unwrap();
+    assert!(or_text.contains("goto k0_loop"), "{}", or_text);
 
     // Compile/run the generated C when a host C compiler is available. This
     // exercises the generated code on macOS/Linux CI; Windows may skip.
@@ -1309,6 +1329,21 @@ fn aot_numeric_subset_prototype() {
         let out = Command::new(&exe).output().unwrap();
         assert_eq!(out.status.code(), Some(0));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "144\n");
+        for (name, cfile, want) in [("add_exe", &add_c, "3\n"), ("or_exe", &or_c, "1\n")] {
+            let exe2 = t.path(name);
+            let cc = Command::new("cc")
+                .args(["-O0", "-o", exe2.as_str(), cfile.as_str()])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "cc failed: {}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let out = Command::new(&exe2).output().unwrap();
+            assert_eq!(out.status.code(), Some(0), "{name}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{name}");
+        }
     }
 }
 

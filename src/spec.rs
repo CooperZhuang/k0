@@ -262,7 +262,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "E0504",
         title: "unsupported AOT subset",
-        detail: "`k0 aot` is an experimental AOT-to-C prototype for the pure numeric subset only: top-level function definitions, Int/Bool parameters, Int/Bool literals, direct top-level calls, arithmetic/comparison/boolean operators, unary -/!, ?: and a final Int expression. Lists, strings, ADTs, match, let, closures, modules, builtins and tail calls other than self-tail-calls are rejected rather than silently compiled.",
+        detail: "`k0 aot` is an experimental AOT-to-C prototype for the pure numeric subset only: top-level function definitions, Int/Bool parameters, Int/Bool literals, direct top-level calls, arithmetic/comparison/boolean operators, unary -/!, ?: and a final Int expression. Plain flat numeric modules are expanded by the loader and accepted if they contain only such definitions; namespace-qualified names containing dots, type declarations, lists, strings, ADTs, match, let, closures and builtins are rejected (E0504). Self tail calls (including tail-position &&/||) become a C loop; calls to other functions compile as ordinary C calls, without cross-function tail-call optimization.",
     },
     ErrorDoc {
         code: "E0601",

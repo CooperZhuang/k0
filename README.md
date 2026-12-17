@@ -61,7 +61,7 @@ cargo install --path . --force
 - **模式匹配增强**：`pattern when guard => body` 守卫（模式绑定后求值，必须为 Bool，失败落到下一 arm，不计入穷尽）；`[p1,...,pn]` 精确长度列表模式；arm 级 `p1 | p2 => body` 在解析时展开为多 arm（`k0 fmt` 输出展开形式）。嵌套列表中的 or 模式、rest/cons 列表模式仍不支持。
 - **测试 / VM 输出捕获**：`k0 test` 支持 `--json`（捕获每个用例 stdout/stderr，报告结构化错误）、`--filter SUBSTR`、`--max-steps N`、`--max-depth N`。`k0 test` 仍无并发/单函数自动发现/文件级墙钟超时。
 - **资源与诊断**：加载器加入单源 16 MiB、全部源码 64 MiB、模块数 1024 的硬上限（复用 `E0301`）；`k0 test --json` 复用 `diag_error_json`；0.2 已有的 did-you-mean 建议保留。全量诊断仍只报首个错误、没有多错误恢复。
-- **AI-first / 引擎路线**：新增 [`bench/ai_eval.py`](bench/ai_eval.py)（OpenAI-compatible 多模型、多任务、修复轮次、token 统计的 harness；`--mock`/`--dry-run` 已跑通，缺少 API key 未做真实模型 A/B）；[`docs/ENGINE.md`](docs/ENGINE.md) 给出 AOT→C 优先于 JIT 的评估与验收门槛；0.3.1 已实现 **纯数值子集 AOT→C 原型**：[`k0 aot`](src/aot.rs) 接受顶层数值函数、Int/Bool 运算/比较/?:/直接调用与自尾递归循环，其余语法报 `E0504`。实测 `fib(30)` VM 456.6 ms → AOT 5.5 ms（约 83×，含进程启动），尾递归求和 211.5→2.9 ms（约 72×）；emit/`cc -O3` 各约 50 ms，一次编译可复跑。JIT/全语言 AOT 仍未实现。
+- **AI-first / 引擎路线**：新增 [`bench/ai_eval.py`](bench/ai_eval.py)（OpenAI-compatible 多模型、多任务、修复轮次、token 统计的 harness；`--mock`/`--dry-run` 已跑通，缺少 API key 未做真实模型 A/B）；[`docs/ENGINE.md`](docs/ENGINE.md) 给出 AOT→C 优先于 JIT 的评估与验收门槛；0.3.1 已实现 **纯数值子集 AOT→C 原型**：[`k0 aot`](src/aot.rs) 接受顶层数值函数、Int/Bool 运算/比较/?:/直接调用与自尾递归循环，子集外（列表/字符串/ADT/match/let/闭包/内建/带点限定名等）报 `E0504`；扁平数值模块在加载后若只含子集函数也可接受，对其他函数的调用是普通 C 调用（仅自尾调用/尾位 &&、|| 降为循环）。实测 `fib(30)` VM 456.6 ms → AOT 5.5 ms（约 83×，含进程启动），尾递归求和 211.5→2.9 ms（约 72×）；emit/`cc -O3` 各约 50 ms，一次编译可复跑。JIT/全语言 AOT 仍未实现。
 - **仍未做**：私有导出（命名空间已有，但 `use ... as` 仍暴露目标模块可见的全部名字）、包管理器/版本锁、多错误恢复、浮点/record/rest 列表模式/完整嵌套穷尽、真实 LLM A/B、JIT 与全语言 AOT 编译器、并发/隔离/编辑器 LSP。
 - **验证数字**：`cargo test` 55 项（24 单元、29 CLI、2 示例）；`cargo clippy --all-targets -- -D warnings` 零告警；`k0 test tests/` 2 passed；示例 10 个从源码与 `.k0c` 两条路径通过。
 
@@ -162,6 +162,6 @@ docs/ENGINE.md  JIT/AOT 可行性、门槛与分阶段路线
 
 ## 仍然不做 / 边界
 
-这是 0.3，仍是玩票项目：没有包管理器/版本解析/命名空间与私有导出；没有浮点、record/结构体、列表 rest/cons 模式、嵌套 or 模式、异常捕获、可变状态、并发、JIT 或原生 AOT；`k0 test` 没有并发/单测自动发现/文件级墙钟超时。ADT 匹配的穷尽检查是保守的，嵌套可失败模式可能留到运行时 `E0414`。字符串操作与 `readAll`/`++` 不在硬内存上限内，VM 的列表长度上限固定 1,000,000。没有用真实 LLM 跑生成准确率 A/B；也没有把 K0 生成与执行接入 agent 循环。JIT/AOT 仅有评估路线，详见 [`docs/ENGINE.md`](docs/ENGINE.md)。这些不影响上面已实测的 token、类型、字节码、模块与运行边界结论。
+这是 0.3.1，仍是玩票项目：没有包管理器/版本解析/私有导出（`use ... as` 命名空间已支持）；没有浮点、record/结构体、列表 rest/cons 模式、嵌套 or 模式、异常捕获、可变状态、并发、JIT 或全语言 AOT；`k0 test` 没有并发/单测自动发现/文件级墙钟超时。ADT 匹配的穷尽检查是保守的，嵌套可失败模式可能留到运行时 `E0414`。字符串操作与 `readAll`/`++` 不在硬内存上限内，VM 的列表长度上限固定 1,000,000。没有用真实 LLM 跑生成准确率 A/B；也没有把 K0 生成与执行接入 agent 循环。AOT 仅有纯数值子集原型，JIT/全语言 AOT 仍是路线评估，详见 [`docs/ENGINE.md`](docs/ENGINE.md)。这些不影响上面已实测的 token、类型、字节码、模块与运行边界结论。
 
 MIT。见 [`LICENSE`](LICENSE)。
