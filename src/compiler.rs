@@ -416,7 +416,14 @@ impl Compiler {
             let mut vars = HashMap::new();
             self.compile_pattern(&arm.pattern, cand, &mut fail_jumps, &mut vars)?;
             self.fns.last_mut().unwrap().scopes.push(vars);
-            let body_result = self.compile_expr(&arm.body, tail);
+            let body_result = (|| -> Result<(), Diag> {
+                if let Some(guard) = &arm.guard {
+                    self.compile_expr(guard, false)?;
+                    let jump = self.emit(Op::JumpIfFalse(0), guard.span)?;
+                    fail_jumps.push(jump);
+                }
+                self.compile_expr(&arm.body, tail)
+            })();
             self.fns.last_mut().unwrap().scopes.pop();
             body_result?;
             let j = self.emit(Op::Jump(0), span)?;
@@ -502,6 +509,20 @@ impl Compiler {
             }
             PatternKind::Unit => {
                 self.compile_pattern_literal(cand, Constant::Unit, span, fail_jumps)
+            }
+            PatternKind::List(items) => {
+                self.emit(Op::LoadLocal(cand), span)?;
+                self.emit(Op::ListLenEq(items.len() as u32), span)?;
+                let j = self.emit(Op::JumpIfFalse(0), span)?;
+                fail_jumps.push(j);
+                for (i, sub) in items.iter().enumerate() {
+                    let slot = self.alloc_local(sub.span)?;
+                    self.emit(Op::LoadLocal(cand), span)?;
+                    self.emit(Op::GetIndex(i as u32), span)?;
+                    self.emit(Op::SetLocal(slot), span)?;
+                    self.compile_pattern(sub, slot, fail_jumps, vars)?;
+                }
+                Ok(())
             }
             PatternKind::Ctor { name, args } => {
                 let Some(&cid) = self.ctors_by_name.get(name) else {

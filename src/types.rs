@@ -468,6 +468,15 @@ impl Infer {
             PatternKind::Bool(_) => self.require(expected, &Ty::Bool, pat.span, "boolean pattern"),
             PatternKind::Str(_) => self.require(expected, &Ty::Str, pat.span, "string pattern"),
             PatternKind::Unit => self.require(expected, &Ty::Unit, pat.span, "unit pattern"),
+            PatternKind::List(items) => {
+                let elem = self.fresh();
+                let list_ty = Ty::List(Box::new(elem.clone()));
+                self.require(expected, &list_ty, pat.span, "list pattern")?;
+                for item in items {
+                    self.check_pattern(item, &elem, bindings)?;
+                }
+                Ok(())
+            }
             PatternKind::Ctor { name, args } => {
                 self.check_ctor_pattern(name, args, expected, bindings, pat.span)
             }
@@ -541,7 +550,10 @@ impl Infer {
         arms: &[MatchArm],
         span: Span,
     ) -> Result<(), Diag> {
-        if arms.iter().any(|a| self.pattern_catches_all(&a.pattern)) {
+        if arms
+            .iter()
+            .any(|a| a.guard.is_none() && self.pattern_catches_all(&a.pattern))
+        {
             return Ok(());
         }
         let ty = self.deep(scrutinee_ty);
@@ -553,6 +565,9 @@ impl Infer {
                 let adt = &self.layout.adts[adt_id as usize];
                 let mut covered = HashSet::new();
                 for arm in arms {
+                    if arm.guard.is_some() {
+                        continue;
+                    }
                     let ctor = match &arm.pattern.kind {
                         PatternKind::Name(n) => self.layout.ctor_by_name.get(n).copied(),
                         PatternKind::Ctor { name, .. } => {
@@ -589,6 +604,9 @@ impl Infer {
                 let mut seen_true = false;
                 let mut seen_false = false;
                 for arm in arms {
+                    if arm.guard.is_some() {
+                        continue;
+                    }
                     if let PatternKind::Bool(b) = arm.pattern.kind {
                         if b {
                             seen_true = true;
@@ -613,7 +631,7 @@ impl Infer {
             Ty::Unit => {
                 if arms
                     .iter()
-                    .any(|a| matches!(a.pattern.kind, PatternKind::Unit))
+                    .any(|a| a.guard.is_none() && matches!(a.pattern.kind, PatternKind::Unit))
                 {
                     Ok(())
                 } else {
@@ -789,7 +807,13 @@ impl Infer {
                     let mut bindings = HashMap::new();
                     self.check_pattern(&arm.pattern, &st, &mut bindings)?;
                     self.scopes.push(bindings);
-                    let body_ty = self.infer_expr(&arm.body);
+                    let body_ty = match &arm.guard {
+                        Some(g) => self.infer_expr(g).and_then(|gt| {
+                            self.require(&gt, &Ty::Bool, g.span, "match guard")?;
+                            self.infer_expr(&arm.body)
+                        }),
+                        None => self.infer_expr(&arm.body),
+                    };
                     self.scopes.pop();
                     let body_ty = body_ty?;
                     if let Err(err) = self.unify(&result, &body_ty) {

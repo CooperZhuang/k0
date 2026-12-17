@@ -1113,6 +1113,22 @@ fn adts_patterns_and_match_errors() {
         ("Some(1)==Some(1)", "true\n"),
         ("Some(1)==Some(2)", "false\n"),
         ("match Some(2){Some(1)=>1;Some(_)=>2;None=>0}", "2\n"),
+        ("match 5{_ when 5<3=>1;_=>2}", "2\n"),
+        (
+            "match Some(3){Some(x) when x>2=>1;Some(x)=>2;None=>0}",
+            "1\n",
+        ),
+        (
+            "match Some(1){Some(x) when x>2=>1;Some(x)=>2;None=>0}",
+            "2\n",
+        ),
+        ("match [1,2]{[]=>0;[x]=>x;[a,b]=>a+b;_=>-1}", "3\n"),
+        ("match [1]{[2]=>0;_=>9}", "9\n"),
+        ("match [1]{[x,y]=>x;_=>0}", "0\n"),
+        (
+            "type Color=Red|Green|Blue;match Green{Red|Blue=>1;Green=>2}",
+            "2\n",
+        ),
     ];
     for (src, want) in ok_cases {
         let o = k0(&["eval", src]);
@@ -1139,6 +1155,9 @@ fn adts_patterns_and_match_errors() {
         ("match 1{Some(x)=>x;_=>0}", "E0202"),
         ("f(x)=match x{foo(y)=>y;_=>0};f(1)", "E0212"),
         ("match Some(1){Some(x)=>x+true;None=>0}", "E0202"),
+        ("match Some(1){Some(x) when x>0=>1;None=>0}", "E0213"),
+        ("match Some(1){Some(x) when x=>1;None=>0}", "E0202"),
+        ("match 1{[]=>1;_=>2}", "E0202"),
     ];
     for (src, want) in err_cases {
         let o = k0(&["eval", "--json", src]);
@@ -1476,6 +1495,37 @@ fn test_runner_discovers_files_and_reports_results() {
     let o = k0(&["test", "/no/such/k0-suite"]);
     assert_eq!(o.code, 2);
     assert!(!o.stderr.is_empty());
+
+    // JSON mode captures program output and includes structured errors.
+    let o = k0(&["test", "--json", &good_str]);
+    assert_eq!(o.code, 0, "stderr {}", o.stderr);
+    let j = json_out(&o);
+    assert_eq!(j.get("ok").and_then(J::bool), Some(true));
+    assert_eq!(j.get("passed").and_then(J::num), Some(1.0));
+    assert_eq!(j.get("failed").and_then(J::num), Some(0.0));
+    let first = j.get("tests").and_then(J::arr).unwrap()[0].clone();
+    assert_eq!(first.get("ok").and_then(J::bool), Some(true));
+    assert_eq!(first.get("stdout").and_then(J::str), Some(""));
+    assert_eq!(o.stderr, "");
+
+    // Filtering by path substring; only a_test matches.
+    let o = k0(&["test", "--filter", "a_test", &suite_str]);
+    assert_eq!(o.code, 0, "stdout {} stderr {}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("a_test.k0"));
+    assert!(!o.stdout.contains("b_test.k0"));
+    assert!(o.stdout.ends_with("1 passed, 0 failed\n"));
+
+    // Deterministic per-file step budget.
+    let loop_file = t.file("loop.k0", "loop(x)=loop(x);loop(1)\n");
+    let o = k0(&["test", "--json", "--max-steps", "1000", loop_file.as_str()]);
+    assert_eq!(o.code, 1);
+    let j = json_out(&o);
+    assert_eq!(j.get("ok").and_then(J::bool), Some(false));
+    let e = j.get("tests").and_then(J::arr).unwrap()[0]
+        .get("error")
+        .unwrap()
+        .clone();
+    assert_eq!(e.get("code").and_then(J::str), Some("E0403"));
 }
 
 #[test]

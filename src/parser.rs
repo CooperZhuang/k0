@@ -533,10 +533,31 @@ impl Parser {
         }
         let mut arms = Vec::new();
         loop {
-            let pattern = self.parse_pattern()?;
+            // Arm-level or-patterns: `A | B => body` is desugared into one arm
+            // per alternative (with the same guard/body). Patterns inside a
+            // constructor/list alternative do not accept `|` yet.
+            let mut patterns = Vec::new();
+            loop {
+                patterns.push(self.parse_pattern()?);
+                if self.eat(&Tok::Pipe).is_some() {
+                    continue;
+                }
+                break;
+            }
+            let guard = if self.eat(&Tok::When).is_some() {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
             self.expect(&Tok::FatArrow, "`=>` after match pattern")?;
             let body = self.parse_expr()?;
-            arms.push(MatchArm { pattern, body });
+            for pattern in patterns {
+                arms.push(MatchArm {
+                    pattern,
+                    guard: guard.clone(),
+                    body: body.clone(),
+                });
+            }
             if self.eat(&Tok::Semi).is_some() {
                 if matches!(self.tok(), Tok::RBrace) {
                     break;
@@ -607,6 +628,28 @@ impl Parser {
                 Ok(Pattern {
                     kind: PatternKind::Unit,
                     span: Span::new(span.start, rp.span.end),
+                })
+            }
+            Tok::LBracket => {
+                self.bump();
+                if let Some(rb) = self.eat(&Tok::RBracket) {
+                    return Ok(Pattern {
+                        kind: PatternKind::List(Vec::new()),
+                        span: Span::new(span.start, rb.span.end),
+                    });
+                }
+                let mut items = Vec::new();
+                loop {
+                    items.push(self.parse_pattern()?);
+                    if self.eat(&Tok::Comma).is_some() {
+                        continue;
+                    }
+                    break;
+                }
+                let rb = self.expect(&Tok::RBracket, "`]` after list pattern")?;
+                Ok(Pattern {
+                    kind: PatternKind::List(items),
+                    span: Span::new(span.start, rb.span.end),
                 })
             }
             Tok::Ident(name) => {

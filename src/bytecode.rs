@@ -3,7 +3,7 @@
 use crate::builtins::Builtin;
 use crate::diag::{Diag, Source, Span};
 
-pub const BYTECODE_VERSION: u32 = 3;
+pub const BYTECODE_VERSION: u32 = 4;
 pub const MAGIC: &[u8; 4] = b"K0BC";
 pub const MAX_LIST_LEN: usize = 1_000_000;
 pub const MAX_ARGC: u32 = 1024;
@@ -43,6 +43,8 @@ pub enum Op {
     TestCtor(u32),
     GetField(u32),
     MatchFail,
+    ListLenEq(u32),
+    GetIndex(u32),
 }
 
 impl Op {
@@ -79,6 +81,8 @@ impl Op {
             Op::TestCtor(_) => 28,
             Op::GetField(_) => 29,
             Op::MatchFail => 30,
+            Op::ListLenEq(_) => 31,
+            Op::GetIndex(_) => 32,
         }
     }
 
@@ -97,7 +101,9 @@ impl Op {
             | Op::MakeList(x)
             | Op::SetLocal(x)
             | Op::TestCtor(x)
-            | Op::GetField(x) => Some(*x),
+            | Op::GetField(x)
+            | Op::ListLenEq(x)
+            | Op::GetIndex(x) => Some(*x),
             _ => None,
         }
     }
@@ -120,12 +126,14 @@ impl Op {
                 27 => Op::SetLocal(x),
                 28 => Op::TestCtor(x),
                 29 => Op::GetField(x),
+                31 => Op::ListLenEq(x),
+                32 => Op::GetIndex(x),
                 _ => return None,
             })
         }
         if matches!(
             tag,
-            0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27 | 28 | 29
+            0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27 | 28 | 29 | 31 | 32
         ) {
             return need(tag, operand);
         }
@@ -187,6 +195,8 @@ impl Op {
             Op::TestCtor(_) => "TestCtor",
             Op::GetField(_) => "GetField",
             Op::MatchFail => "MatchFail",
+            Op::ListLenEq(_) => "ListLenEq",
+            Op::GetIndex(_) => "GetIndex",
         }
     }
 }
@@ -604,6 +614,12 @@ pub fn validate(m: &Module) -> Result<(), Diag> {
                 }
                 Op::GetField(x) if x > MAX_ARGC => {
                     fail("field index out of range")?;
+                }
+                Op::ListLenEq(x) if x as usize > MAX_LIST_LEN => {
+                    fail("list pattern length out of range")?;
+                }
+                Op::GetIndex(x) if x as usize > MAX_LIST_LEN => {
+                    fail("list index out of range")?;
                 }
                 _ => {}
             }

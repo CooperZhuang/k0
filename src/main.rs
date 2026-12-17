@@ -15,7 +15,7 @@ mod vm;
 
 use std::path::PathBuf;
 
-use diag::{Source, diag_json, json_escape, render_diag};
+use diag::{Source, diag_error_json, diag_json, json_escape, render_diag};
 use vm::{RunOptions, ValueKind};
 
 // A closed stdout/stderr pipe must not turn a successful command into a Rust
@@ -308,6 +308,7 @@ fn cmd_run(rest: &[String], eval: bool) -> i32 {
         max_steps: parsed.max_steps,
         max_depth: parsed.max_depth,
         args: prog_args,
+        capture: false,
     };
     match vm::run(&module, opts) {
         Ok(v) => {
@@ -438,72 +439,159 @@ fn cmd_test(rest: &[String]) -> i32 {
         print!("{}", help_text());
         return 0;
     }
-    if rest.is_empty() {
-        return usage_error("test: expected at least one FILE or directory");
-    }
+    let mut json = false;
+    let mut filter: Option<String> = None;
+    let mut max_steps = vm::DEFAULT_MAX_STEPS;
+    let mut max_depth = vm::DEFAULT_MAX_DEPTH;
     let mut files: Vec<PathBuf> = Vec::new();
-    for a in rest {
-        if a.starts_with('-') && a != "-" {
+    let mut i = 0usize;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--filter" || a == "--max-steps" || a == "--max-depth" {
+            i += 1;
+            let Some(v) = rest.get(i) else {
+                return usage_error(&format!("test: {a} needs a value"));
+            };
+            match a.as_str() {
+                "--filter" => filter = Some(v.clone()),
+                "--max-steps" => match parse_nonneg(v, "--max-steps") {
+                    Ok(n) => max_steps = n,
+                    Err(e) => return usage_error(&format!("test: {e}")),
+                },
+                _ => match parse_nonneg(v, "--max-depth") {
+                    Ok(n) => max_depth = n as usize,
+                    Err(e) => return usage_error(&format!("test: {e}")),
+                },
+            }
+        } else if let Some(v) = a.strip_prefix("--filter=") {
+            filter = Some(v.to_string());
+        } else if let Some(v) = a.strip_prefix("--max-steps=") {
+            match parse_nonneg(v, "--max-steps") {
+                Ok(n) => max_steps = n,
+                Err(e) => return usage_error(&format!("test: {e}")),
+            }
+        } else if let Some(v) = a.strip_prefix("--max-depth=") {
+            match parse_nonneg(v, "--max-depth") {
+                Ok(n) => max_depth = n as usize,
+                Err(e) => return usage_error(&format!("test: {e}")),
+            }
+        } else if a.starts_with('-') && a != "-" {
             return usage_error(&format!("test: unknown option `{a}`"));
+        } else {
+            let p = std::path::Path::new(a);
+            if !p.exists() {
+                return usage_error(&format!("test: `{a}` does not exist"));
+            }
+            if let Err(e) = collect_test_files(p, &mut files) {
+                return usage_error(&format!("test: cannot inspect `{a}`: {e}"));
+            }
         }
-        let p = std::path::Path::new(a);
-        if !p.exists() {
-            return usage_error(&format!("test: `{a}` does not exist"));
-        }
-        if let Err(e) = collect_test_files(p, &mut files) {
-            return usage_error(&format!("test: cannot inspect `{a}`: {e}"));
-        }
+        i += 1;
     }
     files.sort();
     files.dedup();
+    if let Some(f) = &filter {
+        files.retain(|p| p.to_string_lossy().contains(f.as_str()));
+    }
     if files.is_empty() {
-        eprintln!("k0 test: no .k0 files found");
+        if json {
+            eprintln!("k0 test: no matching .k0 files");
+        } else {
+            println!("0 passed, 0 failed");
+        }
         return 2;
     }
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut reports: Vec<String> = Vec::new();
     for path in &files {
         let display = path.to_string_lossy().to_string();
+        let mut out_bytes: Vec<u8> = Vec::new();
+        let mut err_bytes: Vec<u8> = Vec::new();
+        let mut error_obj: Option<String> = None;
+        let mut rendered: Option<String> = None;
+        let mut ok = false;
         let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
+            Ok(t) => Some(t),
             Err(e) => {
-                println!("FAIL {display}");
-                eprintln!("k0: cannot read `{display}`: {e}");
-                failed += 1;
-                continue;
+                let d = diag::Diag::bare("E0411", format!("cannot read `{display}`: {e}"));
+                rendered = Some(render_diag(&d, None));
+                error_obj = Some(diag_error_json(&d, None));
+                None
             }
         };
-        let loaded = match modules::load(&display, &text) {
-            Ok(l) => l,
-            Err(e) => {
-                println!("FAIL {display}");
-                eprint!("{}", render_diag(&e.diag, Some(&e.source)));
-                failed += 1;
-                continue;
+        if let Some(text) = text {
+            match modules::load(&display, &text) {
+                Err(e) => {
+                    rendered = Some(render_diag(&e.diag, Some(&e.source)));
+                    error_obj = Some(diag_error_json(&e.diag, Some(&e.source)));
+                }
+                Ok(loaded) => match compile_loaded(&loaded) {
+                    Err(d) => {
+                        rendered = Some(render_diag(&d, Some(&loaded.source)));
+                        error_obj = Some(diag_error_json(&d, Some(&loaded.source)));
+                    }
+                    Ok(module) => {
+                        let opts = RunOptions {
+                            max_steps,
+                            max_depth,
+                            args: Vec::new(),
+                            capture: json,
+                        };
+                        let (result, out, err) = vm::run_captured(&module, opts);
+                        out_bytes = out;
+                        err_bytes = err;
+                        match result {
+                            Ok(_) => ok = true,
+                            Err(d) => {
+                                rendered = Some(render_diag(&d, Some(&loaded.source)));
+                                error_obj = Some(diag_error_json(&d, Some(&loaded.source)));
+                            }
+                        }
+                    }
+                },
             }
-        };
-        let module = match compile_loaded(&loaded) {
-            Ok(m) => m,
-            Err(d) => {
-                println!("FAIL {display}");
-                eprint!("{}", render_diag(&d, Some(&loaded.source)));
-                failed += 1;
-                continue;
+        }
+        if ok {
+            passed += 1;
+        } else {
+            failed += 1;
+        }
+        if json {
+            let mut entry = format!(
+                "{{\"file\":{},\"ok\":{},\"stdout\":{},\"stderr\":{}",
+                json_escape(&display),
+                if ok { "true" } else { "false" },
+                json_escape(&String::from_utf8_lossy(&out_bytes)),
+                json_escape(&String::from_utf8_lossy(&err_bytes))
+            );
+            if let Some(e) = &error_obj {
+                entry.push_str(&format!(",\"error\":{e}"));
             }
-        };
-        match vm::run(&module, RunOptions::default()) {
-            Ok(_) => {
-                println!("ok   {display}");
-                passed += 1;
-            }
-            Err(d) => {
-                println!("FAIL {display}");
-                eprint!("{}", render_diag(&d, Some(&loaded.source)));
-                failed += 1;
+            entry.push('}');
+            reports.push(entry);
+        } else if ok {
+            println!("ok   {display}");
+        } else {
+            println!("FAIL {display}");
+            if let Some(r) = &rendered {
+                eprint!("{r}");
             }
         }
     }
-    println!("{passed} passed, {failed} failed");
+    if json {
+        println!(
+            "{{\"ok\":{},\"passed\":{},\"failed\":{},\"tests\":[{}]}}",
+            if failed == 0 { "true" } else { "false" },
+            passed,
+            failed,
+            reports.join(",")
+        );
+    } else {
+        println!("{passed} passed, {failed} failed");
+    }
     if failed > 0 { 1 } else { 0 }
 }
 

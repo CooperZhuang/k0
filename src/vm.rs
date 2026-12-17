@@ -289,6 +289,9 @@ pub struct RunOptions {
     pub max_steps: u64,
     pub max_depth: usize,
     pub args: Vec<String>,
+    /// When true, `print`/`eprint` output is collected by `run_captured`
+    /// instead of written to the process streams.
+    pub capture: bool,
 }
 
 impl Default for RunOptions {
@@ -297,26 +300,23 @@ impl Default for RunOptions {
             max_steps: DEFAULT_MAX_STEPS,
             max_depth: DEFAULT_MAX_DEPTH,
             args: Vec::new(),
+            capture: false,
         }
     }
 }
 
 pub fn run(module: &Module, opts: RunOptions) -> Result<Value, Diag> {
+    run_captured(module, opts).0
+}
+
+/// Run the module and also return captured stdout/stderr bytes. Bytes are
+/// returned even when execution fails, so a test runner can report partial
+/// output alongside the diagnostic. With `capture=false` the byte buffers stay
+/// empty and output goes directly to the process streams as before.
+pub fn run_captured(module: &Module, opts: RunOptions) -> (Result<Value, Diag>, Vec<u8>, Vec<u8>) {
     let mut vm = Vm::new(module, opts);
-    let main = Rc::clone(&vm.protos[0]);
-    let nlocals = main.num_locals as usize;
-    let mut stack: Vec<Value> = std::iter::repeat_with(Value::unit).take(nlocals).collect();
-    let closure = Rc::new(Closure {
-        proto: main,
-        captures: Rc::new(Vec::new()),
-    });
-    let mut frames = vec![Frame {
-        closure,
-        ip: 0,
-        base: 0,
-        nlocals,
-    }];
-    vm.run_frames(&mut stack, &mut frames)
+    let result = vm.run_main();
+    (result, vm.captured_stdout, vm.captured_stderr)
 }
 
 /// Render a value in K0 literal-ish form. Fails for function-like values.
@@ -587,6 +587,9 @@ struct Vm<'m> {
     args: Vec<String>,
     stdin_cache: Option<Rc<String>>,
     host_depth: usize,
+    capture: bool,
+    captured_stdout: Vec<u8>,
+    captured_stderr: Vec<u8>,
 }
 
 impl<'m> Vm<'m> {
@@ -601,7 +604,71 @@ impl<'m> Vm<'m> {
             args: opts.args,
             stdin_cache: None,
             host_depth: 0,
+            capture: opts.capture,
+            captured_stdout: Vec::new(),
+            captured_stderr: Vec::new(),
         }
+    }
+
+    fn run_main(&mut self) -> Result<Value, Diag> {
+        let main = Rc::clone(&self.protos[0]);
+        let nlocals = main.num_locals as usize;
+        let mut stack: Vec<Value> = std::iter::repeat_with(Value::unit).take(nlocals).collect();
+        let closure = Rc::new(Closure {
+            proto: main,
+            captures: Rc::new(Vec::new()),
+        });
+        let mut frames = vec![Frame {
+            closure,
+            ip: 0,
+            base: 0,
+            nlocals,
+        }];
+        self.run_frames(&mut stack, &mut frames)
+    }
+
+    fn emit_stdout(&mut self, text: &str, loc: Span) -> Result<(), Diag> {
+        if self.capture {
+            self.captured_stdout.extend_from_slice(text.as_bytes());
+            self.captured_stdout.push(b'\n');
+            return Ok(());
+        }
+        let stdout = std::io::stdout();
+        let mut lock = stdout.lock();
+        let written = lock
+            .write_all(text.as_bytes())
+            .and_then(|_| lock.write_all(b"\n"));
+        if let Err(e) = written {
+            return Err(Diag::new(
+                "E0411",
+                format!("I/O error while writing to stdout: {e}"),
+                loc,
+            ));
+        }
+        let _ = lock.flush();
+        Ok(())
+    }
+
+    fn emit_stderr(&mut self, text: &str, loc: Span) -> Result<(), Diag> {
+        if self.capture {
+            self.captured_stderr.extend_from_slice(text.as_bytes());
+            self.captured_stderr.push(b'\n');
+            return Ok(());
+        }
+        let stderr = std::io::stderr();
+        let mut lock = stderr.lock();
+        let written = lock
+            .write_all(text.as_bytes())
+            .and_then(|_| lock.write_all(b"\n"));
+        if let Err(e) = written {
+            return Err(Diag::new(
+                "E0411",
+                format!("I/O error while writing to stderr: {e}"),
+                loc,
+            ));
+        }
+        let _ = lock.flush();
+        Ok(())
     }
 
     fn append_trace(&self, e: &mut Diag, frames: &[Frame]) {
@@ -1050,6 +1117,23 @@ impl<'m> Vm<'m> {
                 Op::MatchFail => {
                     return Err(Diag::new("E0414", "no pattern arm matched the value", loc));
                 }
+                Op::ListLenEq(n) => {
+                    let v = pop(stack, loc, "ListLenEq")?;
+                    match &v.kind {
+                        ValueKind::List(xs) => stack.push(Value::bool(xs.len() == n as usize)),
+                        _ => return Err(malformed("ListLenEq expected a list value", loc)),
+                    }
+                }
+                Op::GetIndex(i) => {
+                    let v = pop(stack, loc, "GetIndex")?;
+                    match &v.kind {
+                        ValueKind::List(xs) => match xs.get(i as usize) {
+                            Some(item) => stack.push(item.clone()),
+                            None => return Err(malformed("list index out of range", loc)),
+                        },
+                        _ => return Err(malformed("GetIndex expected a list value", loc)),
+                    }
+                }
                 Op::Pop => {
                     pop(stack, loc, "Pop")?;
                 }
@@ -1127,19 +1211,7 @@ impl<'m> Vm<'m> {
                         }
                     },
                 };
-                let stdout = std::io::stdout();
-                let mut lock = stdout.lock();
-                let written = lock
-                    .write_all(text.as_bytes())
-                    .and_then(|_| lock.write_all(b"\n"));
-                if let Err(e) = written {
-                    return Err(Diag::new(
-                        "E0411",
-                        format!("I/O error while writing to stdout: {e}"),
-                        loc,
-                    ));
-                }
-                let _ = lock.flush();
+                self.emit_stdout(&text, loc)?;
                 Value::unit()
             }
             Builtin::Show => {
@@ -1476,19 +1548,7 @@ impl<'m> Vm<'m> {
                         }
                     },
                 };
-                let stderr = std::io::stderr();
-                let mut lock = stderr.lock();
-                let written = lock
-                    .write_all(text.as_bytes())
-                    .and_then(|_| lock.write_all(b"\n"));
-                if let Err(e) = written {
-                    return Err(Diag::new(
-                        "E0411",
-                        format!("I/O error while writing to stderr: {e}"),
-                        loc,
-                    ));
-                }
-                let _ = lock.flush();
+                self.emit_stderr(&text, loc)?;
                 Value::unit()
             }
             Builtin::GetEnv => {

@@ -290,7 +290,16 @@ pub fn json_escape(s: &str) -> String {
 }
 
 pub fn diag_json(diag: &Diag, source: Option<&Source>) -> String {
-    let mut out = String::from("{\"ok\":false,\"error\":{");
+    format!(
+        "{{\"ok\":false,\"error\":{}}}",
+        diag_error_json(diag, source)
+    )
+}
+
+/// The `{code,message,file,line,...,trace}` error object without the
+/// top-level `{"ok":false,"error":...}` wrapper.
+pub fn diag_error_json(diag: &Diag, source: Option<&Source>) -> String {
+    let mut out = String::from("{");
     out.push_str(&format!(
         "\"code\":{},\"message\":{}",
         json_escape(diag.code),
@@ -342,6 +351,6 @@ pub fn diag_json(diag: &Diag, source: Option<&Source>) -> String {
         }
         out.push(']');
     }
-    out.push_str("}}");
+    out.push('}');
     out
 }

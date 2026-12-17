@@ -256,6 +256,10 @@ impl Printer {
                         self.tok(";");
                     }
                     self.pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.tok("when");
+                        self.expr(guard);
+                    }
                     self.tok("=>");
                     self.expr(&arm.body);
                 }
@@ -285,6 +289,16 @@ impl Printer {
                     self.pattern(a);
                 }
                 self.tok(")");
+            }
+            PatternKind::List(items) => {
+                self.tok("[");
+                for (i, a) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.tok(",");
+                    }
+                    self.pattern(a);
+                }
+                self.tok("]");
             }
         }
     }

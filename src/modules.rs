@@ -298,6 +298,9 @@ fn shift_expr(e: &mut Expr, base: usize) {
             shift_expr(scrutinee, base);
             for arm in arms {
                 shift_pattern(&mut arm.pattern, base);
+                if let Some(guard) = &mut arm.guard {
+                    shift_expr(guard, base);
+                }
                 shift_expr(&mut arm.body, base);
             }
         }
@@ -306,10 +309,13 @@ fn shift_expr(e: &mut Expr, base: usize) {
 
 fn shift_pattern(p: &mut Pattern, base: usize) {
     shift_span(&mut p.span, base);
-    if let PatternKind::Ctor { args, .. } = &mut p.kind {
-        for a in args {
-            shift_pattern(a, base);
+    match &mut p.kind {
+        PatternKind::Ctor { args, .. } | PatternKind::List(args) => {
+            for a in args {
+                shift_pattern(a, base);
+            }
         }
+        _ => {}
     }
 }
 
@@ -348,6 +354,9 @@ fn shift_variant(v: &mut VariantDecl, base: usize) {
 #[allow(dead_code)]
 fn _shift_arm(arm: &mut MatchArm, base: usize) {
     shift_pattern(&mut arm.pattern, base);
+    if let Some(guard) = &mut arm.guard {
+        shift_expr(guard, base);
+    }
     shift_expr(&mut arm.body, base);
 }
 

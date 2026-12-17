@@ -104,11 +104,15 @@ pub enum PatternKind {
     Str(String),
     Unit,
     Ctor { name: String, args: Vec<Pattern> },
+    List(Vec<Pattern>),
 }
 
 #[derive(Clone, Debug)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    /// `pattern when guard => body`; the guard is evaluated after the pattern
+    /// binds its variables. `None` means an unguarded arm.
+    pub guard: Option<Expr>,
     pub body: Expr,
 }
 
@@ -234,6 +238,9 @@ pub fn ast_depth_violation(program: &Program, max_depth: usize) -> Option<Span> 
                 stack.push((scrutinee, nd));
                 for arm in arms {
                     stack.push((&arm.body, nd));
+                    if let Some(guard) = &arm.guard {
+                        stack.push((guard, nd));
+                    }
                 }
             }
         }
