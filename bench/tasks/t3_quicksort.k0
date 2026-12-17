@@ -1,0 +1,1 @@
+qsort(xs)=len(xs)<2?xs:let p=nth(xs,0);let rest=slice(xs,1,len(xs));concat(concat(qsort(filter(\x.x<p,rest)),filter(\x.x==p,xs)),qsort(filter(\x.x>p,rest)));print(qsort([5,3,9,1,5,2,8]))

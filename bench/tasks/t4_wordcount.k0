@@ -1,0 +1,1 @@
+words(ls)=fold(\a,x.a+len(filter(\w.slen(w)>0,split(x," "))),0,ls);stats(s)=let ls=filter(\x.slen(x)>0,split(s,"\n"));(print(len(ls));print(words(ls)));stats(readAll())

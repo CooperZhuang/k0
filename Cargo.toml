@@ -1,0 +1,17 @@
+[package]
+name = "k0"
+version = "0.1.0"
+edition = "2024"
+description = "A token-minimal, statically typed programming language for AI agents"
+license = "MIT"
+
+[[bin]]
+name = "k0"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "abort"

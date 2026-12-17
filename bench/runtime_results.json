@@ -1,0 +1,55 @@
+{
+  "k0_version": "0.1.0",
+  "python": "3.14.5",
+  "method": "wall clock around subprocess; median of 7 runs for tasks, 3 for fib(30); stdout captured; process start-up included",
+  "tasks": [
+    {
+      "name": "t1_fib",
+      "k0_ms_median": 60.13,
+      "cpython_ms_median": 20.03,
+      "ratio_k0_over_cpython": 3.0
+    },
+    {
+      "name": "t2_fizzbuzz",
+      "k0_ms_median": 3.24,
+      "cpython_ms_median": 14.61,
+      "ratio_k0_over_cpython": 0.22
+    },
+    {
+      "name": "t3_quicksort",
+      "k0_ms_median": 3.28,
+      "cpython_ms_median": 14.5,
+      "ratio_k0_over_cpython": 0.23
+    },
+    {
+      "name": "t4_wordcount",
+      "k0_ms_median": 3.35,
+      "cpython_ms_median": 14.52,
+      "ratio_k0_over_cpython": 0.23
+    },
+    {
+      "name": "t5_tail_sum",
+      "k0_ms_median": 264.37,
+      "cpython_ms_median": 44.37,
+      "ratio_k0_over_cpython": 5.96
+    },
+    {
+      "name": "t6_primes",
+      "k0_ms_median": 3.73,
+      "cpython_ms_median": 14.58,
+      "ratio_k0_over_cpython": 0.26
+    },
+    {
+      "name": "t7_compose",
+      "k0_ms_median": 3.41,
+      "cpython_ms_median": 14.34,
+      "ratio_k0_over_cpython": 0.24
+    }
+  ],
+  "fib30": {
+    "name": "fib(30) via eval/-c",
+    "k0_ms_median": 622.84,
+    "cpython_ms_median": 71.09,
+    "ratio_k0_over_cpython": 8.76
+  }
+}

@@ -1,0 +1,287 @@
+{
+  "k0_version": "0.1.0",
+  "python": "3.14.5",
+  "method": {
+    "k0": "canonical form emitted by `k0 fmt`; whitespace only where required",
+    "python": "idiomatic sources stored in bench/tasks",
+    "python_normalized": "ast.unparse(ast.parse(source)) + newline; comments, blank lines, and original layout removed",
+    "counted": "UTF-8 source text only; encoders are applied to the complete file"
+  },
+  "tokenizer_meta": {
+    "deepseek_v3": {
+      "url": "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json",
+      "sha256": "621ac2e32d0dba658404412318818aaa8ce8cda492e59830109d8da6b517fb41"
+    },
+    "o200k_base": {},
+    "cl100k_base": {}
+  },
+  "char_totals": {
+    "k0": 721,
+    "python": 1129,
+    "python_normalized": 1114
+  },
+  "byte_totals": {
+    "k0": 721,
+    "python": 1129,
+    "python_normalized": 1114
+  },
+  "totals": {
+    "deepseek_v3": {
+      "k0": 326,
+      "python": 410,
+      "python_normalized": 408
+    },
+    "o200k_base": {
+      "k0": 310,
+      "python": 402,
+      "python_normalized": 402
+    },
+    "cl100k_base": {
+      "k0": 307,
+      "python": 401,
+      "python_normalized": 402
+    }
+  },
+  "summary": {
+    "deepseek_v3": {
+      "k0": 326,
+      "python": 410,
+      "python_normalized": 408,
+      "reduction_vs_python_pct": 20.5,
+      "reduction_vs_python_normalized_pct": 20.1
+    },
+    "o200k_base": {
+      "k0": 310,
+      "python": 402,
+      "python_normalized": 402,
+      "reduction_vs_python_pct": 22.9,
+      "reduction_vs_python_normalized_pct": 22.9
+    },
+    "cl100k_base": {
+      "k0": 307,
+      "python": 401,
+      "python_normalized": 402,
+      "reduction_vs_python_pct": 23.4,
+      "reduction_vs_python_normalized_pct": 23.6
+    }
+  },
+  "tasks": [
+    {
+      "name": "t1_fib",
+      "equal_output": true,
+      "chars": {
+        "k0": 46,
+        "python": 80,
+        "python_normalized": 78
+      },
+      "bytes": {
+        "k0": 46,
+        "python": 80,
+        "python_normalized": 78
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 25,
+          "python": 32,
+          "python_normalized": 32
+        },
+        "o200k_base": {
+          "k0": 24,
+          "python": 32,
+          "python_normalized": 32
+        },
+        "cl100k_base": {
+          "k0": 25,
+          "python": 32,
+          "python_normalized": 32
+        }
+      }
+    },
+    {
+      "name": "t2_fizzbuzz",
+      "equal_output": true,
+      "chars": {
+        "k0": 104,
+        "python": 204,
+        "python_normalized": 202
+      },
+      "bytes": {
+        "k0": 104,
+        "python": 204,
+        "python_normalized": 202
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 50,
+          "python": 74,
+          "python_normalized": 74
+        },
+        "o200k_base": {
+          "k0": 47,
+          "python": 71,
+          "python_normalized": 71
+        },
+        "cl100k_base": {
+          "k0": 47,
+          "python": 71,
+          "python_normalized": 71
+        }
+      }
+    },
+    {
+      "name": "t3_quicksort",
+      "equal_output": true,
+      "chars": {
+        "k0": 187,
+        "python": 232,
+        "python_normalized": 230
+      },
+      "bytes": {
+        "k0": 187,
+        "python": 232,
+        "python_normalized": 230
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 86,
+          "python": 100,
+          "python_normalized": 99
+        },
+        "o200k_base": {
+          "k0": 80,
+          "python": 97,
+          "python_normalized": 97
+        },
+        "cl100k_base": {
+          "k0": 78,
+          "python": 97,
+          "python_normalized": 97
+        }
+      }
+    },
+    {
+      "name": "t4_wordcount",
+      "equal_output": true,
+      "chars": {
+        "k0": 169,
+        "python": 222,
+        "python_normalized": 220
+      },
+      "bytes": {
+        "k0": 169,
+        "python": 222,
+        "python_normalized": 220
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 67,
+          "python": 68,
+          "python_normalized": 68
+        },
+        "o200k_base": {
+          "k0": 61,
+          "python": 67,
+          "python_normalized": 68
+        },
+        "cl100k_base": {
+          "k0": 60,
+          "python": 67,
+          "python_normalized": 68
+        }
+      }
+    },
+    {
+      "name": "t5_tail_sum",
+      "equal_output": true,
+      "chars": {
+        "k0": 51,
+        "python": 114,
+        "python_normalized": 112
+      },
+      "bytes": {
+        "k0": 51,
+        "python": 114,
+        "python_normalized": 112
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 25,
+          "python": 39,
+          "python_normalized": 39
+        },
+        "o200k_base": {
+          "k0": 25,
+          "python": 39,
+          "python_normalized": 39
+        },
+        "cl100k_base": {
+          "k0": 25,
+          "python": 39,
+          "python_normalized": 39
+        }
+      }
+    },
+    {
+      "name": "t6_primes",
+      "equal_output": true,
+      "chars": {
+        "k0": 80,
+        "python": 123,
+        "python_normalized": 121
+      },
+      "bytes": {
+        "k0": 80,
+        "python": 123,
+        "python_normalized": 121
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 34,
+          "python": 46,
+          "python_normalized": 45
+        },
+        "o200k_base": {
+          "k0": 34,
+          "python": 46,
+          "python_normalized": 45
+        },
+        "cl100k_base": {
+          "k0": 33,
+          "python": 45,
+          "python_normalized": 45
+        }
+      }
+    },
+    {
+      "name": "t7_compose",
+      "equal_output": true,
+      "chars": {
+        "k0": 84,
+        "python": 154,
+        "python_normalized": 151
+      },
+      "bytes": {
+        "k0": 84,
+        "python": 154,
+        "python_normalized": 151
+      },
+      "tokens": {
+        "deepseek_v3": {
+          "k0": 39,
+          "python": 51,
+          "python_normalized": 51
+        },
+        "o200k_base": {
+          "k0": 39,
+          "python": 50,
+          "python_normalized": 50
+        },
+        "cl100k_base": {
+          "k0": 39,
+          "python": 50,
+          "python_normalized": 50
+        }
+      }
+    }
+  ]
+}

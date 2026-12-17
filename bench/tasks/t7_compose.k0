@@ -1,0 +1,1 @@
+twice(f)=\x.f(f(x));compose(f,g)=\x.f(g(x));print(compose(\x.x+1,twice(\x.x*2))(3))

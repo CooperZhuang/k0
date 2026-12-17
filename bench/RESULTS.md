@@ -1,0 +1,66 @@
+# 实测结果
+
+环境：macOS 27.3 / arm64 / Apple M2 Max；K0 0.1.0（release）；CPython 3.14.5。原始数据：[`results.json`](results.json)、[`runtime_results.json`](runtime_results.json)。
+
+## 源码 token
+
+7 个任务，K0 与 Python 程序打印**逐字节相同**的 stdout。计数对象是完整 UTF-8 源码（含末尾换行），不是片段：
+
+- **K0**：`k0 fmt` 规范形式（单行；只保留词法必需的空格）。
+- **Python**：`tasks/*.py` 中的正常写法。
+- **Python-normalized**：`ast.unparse(ast.parse(src)) + "\n"`，去掉注释/空行/原始排版后仍与 K0 输出一致。
+
+```text
+uv run --with tiktoken --with 'tokenizers<1' python bench/token_compare.py \
+    --deepseek-tokenizer /path/to/deepseek-v3-tokenizer.json
+```
+
+DeepSeek-V3 分词器来自 `https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json`，SHA-256 `621ac2e32d0dba658404412318818aaa8ce8cda492e59830109d8da6b517fb41`；`o200k_base`、`cl100k_base` 来自 tiktoken 0.14.0。
+
+| 分词器 | K0 | Python | K0 少用 | Python-normalized | K0 少用 |
+|---|---:|---:|---:|---:|---:|
+| DeepSeek-V3 | **326** | 410 | **20.5%** | 408 | **20.1%** |
+| `o200k_base` | **310** | 402 | **22.9%** | 402 | **22.9%** |
+| `cl100k_base` | **307** | 401 | **23.4%** | 402 | **23.6%** |
+
+字符数合计：K0 721，Python 1,129（少 36.1%）；Python-normalized 1,114（K0 少 35.3%）。每个任务都先运行并比对三个变体的输出：K0、Python 原文件、Python 规范化等价形式；`bench/token_compare.py` 中任一对不一致就返回非零，不写结果。
+
+逐题 token（K0 / Python / Python-normalized）：
+
+| 任务 | DeepSeek-V3 | o200k_base | cl100k_base |
+|---|---:|---:|---:|
+| `t1_fib` | 25 / 32 / 32 | 24 / 32 / 32 | 25 / 32 / 32 |
+| `t2_fizzbuzz` | 50 / 74 / 74 | 47 / 71 / 71 | 47 / 71 / 71 |
+| `t3_quicksort` | 86 / 100 / 99 | 80 / 97 / 97 | 78 / 97 / 97 |
+| `t4_wordcount` | 67 / 68 / 68 | 61 / 67 / 68 | 60 / 67 / 68 |
+| `t5_tail_sum` | 25 / 39 / 39 | 25 / 39 / 39 | 25 / 39 / 39 |
+| `t6_primes` | 34 / 46 / 45 | 34 / 46 / 45 | 33 / 45 / 45 |
+| `t7_compose` | 39 / 51 / 51 | 39 / 50 / 50 | 39 / 50 / 50 |
+| **合计** | **326 / 410 / 408** | **310 / 402 / 402** | **307 / 401 / 402** |
+
+口径说明：
+
+- 这是保守数字：K0 代码也显式写 `print(...)`，没有依赖 `k0 run` 自动打印顶层结果来进一步缩短；没有对 Python 做超出 `ast.unparse` 的手工压缩。
+- 只测了源码 token，不包含系统提示、工具定义、错误修复往返或生成的隐藏推理 token；不能直接换算成 agent 总成本。
+- 没有做模型生成 K0 的准确率 A/B，因此这些数字只证明“同一组任务、同样输出下源码更短”，不证明“模型写 K0 更容易”。
+
+## 运行时间
+
+同一批任务，墙钟时间包含子进程启动与 stdout 捕获；每个任务预热 1 次后取 7 次中位数，`fib(30)` 取 3 次中位数（`eval`/`-c` 形式）。复现：`python3 bench/runtime_compare.py`。
+
+| 任务 | K0 (ms) | CPython (ms) | K0 / CPython |
+|---|---:|---:|---:|
+| `t1_fib` (fib 25) | 60.13 | 20.03 | 3.00× |
+| `t2_fizzbuzz` | 3.24 | 14.61 | 0.22× |
+| `t3_quicksort` | 3.28 | 14.50 | 0.23× |
+| `t4_wordcount` | 3.35 | 14.52 | 0.23× |
+| `t5_tail_sum` (1,000,000) | 264.37 | 44.37 | 5.96× |
+| `t6_primes` | 3.73 | 14.58 | 0.26× |
+| `t7_compose` | 3.41 | 14.34 | 0.24× |
+| `fib(30)` | 622.84 | 71.09 | 8.76× |
+
+小任务里 K0 的启动优势约 4–5 倍；CPU 密集的递归/循环 CPython 更快（3–9 倍）。K0 是简单的栈式字节码 VM，没有 JIT，执行速度不是本轮目标。机器负载和温度会影响毫秒数，比较倍数比绝对值更稳定。
+
+## 正确性验证（与性能区分）
+
+`cargo test`：44 项通过。`cargo clippy --all-targets -- -D warnings`：零告警。`examples/` 7 个示例从 `.k0` 与 `.k0c` 两条路径运行，输出与期望 `.out` 一致。

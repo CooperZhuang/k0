@@ -1,0 +1,597 @@
+mod ast;
+mod builtins;
+mod bytecode;
+mod compiler;
+mod diag;
+mod format;
+mod lexer;
+mod parser;
+mod spec;
+mod types;
+mod vm;
+
+use std::path::PathBuf;
+
+use diag::{Source, diag_json, json_escape, render_diag};
+use vm::{RunOptions, ValueKind};
+
+// A closed stdout/stderr pipe must not turn a successful command into a Rust
+// panic. These local macros shadow the prelude print macros in this binary and
+// ignore write errors; the places where a write error is meaningful (VM
+// `print`, and printing the final value) report E0411 explicitly.
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($arg)*);
+    }};
+}
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stderr(), $($arg)*);
+    }};
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
+fn main() {
+    let mut args: Vec<String> = Vec::new();
+    for (i, arg) in std::env::args_os().skip(1).enumerate() {
+        match arg.into_string() {
+            Ok(s) => args.push(s),
+            Err(os) => {
+                eprintln!("k0: argument {} is not valid UTF-8: {:?}", i + 1, os);
+                std::process::exit(2);
+            }
+        }
+    }
+    std::process::exit(dispatch(&args));
+}
+
+fn dispatch(args: &[String]) -> i32 {
+    let Some(cmd) = args.first() else {
+        print!("{}", help_text());
+        return 0;
+    };
+    let rest = &args[1..];
+    match cmd.as_str() {
+        "run" => cmd_run(rest, false),
+        "eval" => cmd_run(rest, true),
+        "check" => cmd_check(rest),
+        "types" => cmd_types(rest),
+        "fmt" | "format" => cmd_fmt(rest),
+        "compile" | "build" => cmd_compile(rest),
+        "dis" | "disasm" => cmd_dis(rest),
+        "spec" => cmd_spec(rest),
+        "explain" => cmd_explain(rest),
+        "version" | "--version" | "-V" => {
+            println!("k0 {}", spec::VERSION);
+            0
+        }
+        "help" | "--help" | "-h" => {
+            print!("{}", help_text());
+            0
+        }
+        other => {
+            eprintln!("k0: unknown command `{other}`\n");
+            print!("{}", help_text());
+            2
+        }
+    }
+}
+
+fn help_text() -> String {
+    format!(
+        "k0 {} — a minimal language for AI\n\n\
+USAGE\n  \
+k0 run [--json] [--max-steps N] [--max-depth N] <FILE.k0|FILE.k0c> [-- ARGS...]\n  \
+k0 eval [--json] [--max-steps N] [--max-depth N] <SOURCE> [-- ARGS...]\n  \
+k0 check [--json] <FILE.k0>\n  \
+k0 types <FILE.k0>\n  \
+k0 fmt [-w] <FILE.k0>\n  \
+k0 compile [-o OUT.k0c] <FILE.k0>\n  \
+k0 dis <FILE.k0|FILE.k0c>\n  \
+k0 spec [--json]\n  \
+k0 explain [CODE]\n  \
+k0 version\n\n\
+EXIT\n  \
+0 ok; 1 runtime error; 2 syntax, type, compile, CLI, or I/O error.\n\n\
+NOTES\n  \
+· --json prints machine-readable diagnostics on stdout; normal errors go to stderr.\n  \
+· Use `k0 spec` for the complete language reference, `k0 explain` for error codes.\n  \
+· Program arguments belong after `--`; stdin is read with readAll().\n  \
+· Source is UTF-8; .k0c files are compiled bytecode and run without recompiling.\n",
+        spec::VERSION
+    )
+}
+
+fn usage_error(msg: &str) -> i32 {
+    eprintln!("k0: {msg}");
+    eprintln!("run `k0 help` for usage.");
+    2
+}
+
+fn report_error(d: &diag::Diag, source: Option<&Source>, json: bool, code: i32) -> i32 {
+    if json {
+        println!("{}", diag_json(d, source));
+    } else {
+        eprint!("{}", render_diag(d, source));
+    }
+    code
+}
+
+fn split_double_dash(args: &[String]) -> (&[String], Vec<String>) {
+    match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], args[i + 1..].to_vec()),
+        None => (args, Vec::new()),
+    }
+}
+
+fn has_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+fn build_module(name: &str, text: &str) -> Result<bytecode::Module, diag::Diag> {
+    let program = parser::parse(text)?;
+    types::check_program(&program)?;
+    let module = compiler::compile(&program, name, text)?;
+    bytecode::validate(&module)?;
+    Ok(module)
+}
+
+fn read_source_file(path: &str, json: bool) -> Result<String, i32> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) => Err(report_error(
+            &diag::Diag::bare("E0411", format!("cannot read `{path}`: {e}")),
+            None,
+            json,
+            2,
+        )),
+    }
+}
+
+fn write_stdout_line(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn is_bytecode_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".k0c")
+}
+
+struct RunCli {
+    target: String,
+    json: bool,
+    max_steps: u64,
+    max_depth: usize,
+}
+
+fn parse_nonneg(v: &str, flag: &str) -> Result<u64, String> {
+    v.parse::<u64>()
+        .map_err(|_| format!("invalid {flag} value `{v}`: expected a non-negative integer"))
+}
+
+fn parse_run_cli(cli: &[String], eval: bool) -> Result<RunCli, String> {
+    let mut target: Option<String> = None;
+    let mut json = false;
+    let mut max_steps = vm::DEFAULT_MAX_STEPS;
+    let mut max_depth = vm::DEFAULT_MAX_DEPTH;
+    let mut i = 0usize;
+    while i < cli.len() {
+        let a = &cli[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--max-steps" {
+            i += 1;
+            let v = cli
+                .get(i)
+                .ok_or_else(|| "--max-steps needs a value".to_string())?;
+            max_steps = parse_nonneg(v, "--max-steps")?;
+        } else if let Some(v) = a.strip_prefix("--max-steps=") {
+            max_steps = parse_nonneg(v, "--max-steps")?;
+        } else if a == "--max-depth" {
+            i += 1;
+            let v = cli
+                .get(i)
+                .ok_or_else(|| "--max-depth needs a value".to_string())?;
+            max_depth = parse_nonneg(v, "--max-depth")? as usize;
+        } else if let Some(v) = a.strip_prefix("--max-depth=") {
+            max_depth = parse_nonneg(v, "--max-depth")? as usize;
+        } else if a.starts_with('-') && a != "-" {
+            // An eval source can itself start with a unary minus. All real
+            // options use `--` (except -h, already handled as help); accept a
+            // single-dash token as the source when it is the first positional.
+            if eval && target.is_none() && !a.starts_with("--") {
+                target = Some(a.clone());
+            } else {
+                return Err(format!("unknown option `{a}`"));
+            }
+        } else if target.is_some() {
+            return Err(format!(
+                "unexpected argument `{a}` (pass program arguments after `--`)"
+            ));
+        } else {
+            target = Some(a.clone());
+        }
+        i += 1;
+    }
+    Ok(RunCli {
+        target: target.ok_or_else(|| "missing input".to_string())?,
+        json,
+        max_steps,
+        max_depth,
+    })
+}
+
+fn cmd_run(rest: &[String], eval: bool) -> i32 {
+    let (cli, prog_args) = split_double_dash(rest);
+    if has_help(cli) {
+        print!("{}", help_text());
+        return 0;
+    }
+    let parsed = match parse_run_cli(cli, eval) {
+        Ok(p) => p,
+        Err(e) => {
+            return usage_error(&format!("{}{}", if eval { "eval: " } else { "run: " }, e));
+        }
+    };
+
+    let (module, source) = if eval {
+        let src = Source::new("<eval>", parsed.target.clone());
+        match build_module("<eval>", &parsed.target) {
+            Ok(m) => (m, src),
+            Err(d) => return report_error(&d, Some(&src), parsed.json, 2),
+        }
+    } else if is_bytecode_path(&parsed.target) {
+        let bytes = match std::fs::read(&parsed.target) {
+            Ok(b) => b,
+            Err(e) => {
+                return report_error(
+                    &diag::Diag::bare("E0411", format!("cannot read `{}`: {e}", parsed.target)),
+                    None,
+                    parsed.json,
+                    2,
+                );
+            }
+        };
+        let module = match bytecode::Module::deserialize(&bytes) {
+            Ok(m) => m,
+            Err(d) => return report_error(&d, None, parsed.json, 2),
+        };
+        let src = Source::new(module.source_name.clone(), module.source.clone());
+        (module, src)
+    } else {
+        let text = match read_source_file(&parsed.target, parsed.json) {
+            Ok(t) => t,
+            Err(c) => return c,
+        };
+        let src = Source::new(parsed.target.clone(), text.clone());
+        match build_module(&parsed.target, &text) {
+            Ok(m) => (m, src),
+            Err(d) => return report_error(&d, Some(&src), parsed.json, 2),
+        }
+    };
+
+    let opts = RunOptions {
+        max_steps: parsed.max_steps,
+        max_depth: parsed.max_depth,
+        args: prog_args,
+    };
+    match vm::run(&module, opts) {
+        Ok(v) => {
+            if !matches!(v.kind, ValueKind::Unit) {
+                let text = vm::show_value(&v).unwrap_or_else(|_| "<fn>".to_string());
+                if let Err(e) = write_stdout_line(&text) {
+                    return report_error(
+                        &diag::Diag::new(
+                            "E0411",
+                            format!("I/O error while writing to stdout: {e}"),
+                            diag::Span::zero(),
+                        ),
+                        None,
+                        false,
+                        1,
+                    );
+                }
+            }
+            0
+        }
+        Err(d) => report_error(&d, Some(&source), parsed.json, 1),
+    }
+}
+
+fn cmd_check(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    let mut json = false;
+    let mut file: Option<String> = None;
+    for a in rest {
+        if a == "--json" {
+            json = true;
+        } else if a.starts_with('-') && a != "-" {
+            return usage_error(&format!("check: unknown option `{a}`"));
+        } else if file.is_some() {
+            return usage_error("check: expected exactly one file");
+        } else {
+            file = Some(a.clone());
+        }
+    }
+    let Some(file) = file else {
+        return usage_error("check: missing <FILE.k0>");
+    };
+    let text = match read_source_file(&file, json) {
+        Ok(t) => t,
+        Err(c) => return c,
+    };
+    let src = Source::new(file.clone(), text.clone());
+    let program = match parser::parse(&text) {
+        Ok(p) => p,
+        Err(d) => return report_error(&d, Some(&src), json, 2),
+    };
+    match types::check_program(&program) {
+        Ok(report) => {
+            if json {
+                let mut s = String::from("{\"ok\":true,\"defs\":[");
+                for (i, (name, ty)) in report.defs.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!(
+                        "{{\"name\":{},\"type\":{}}}",
+                        json_escape(name),
+                        json_escape(ty)
+                    ));
+                }
+                s.push_str(&format!("],\"result\":{}}}", json_escape(&report.result)));
+                println!("{s}");
+            } else {
+                println!("ok");
+            }
+            0
+        }
+        Err(d) => report_error(&d, Some(&src), json, 2),
+    }
+}
+
+fn cmd_types(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    if rest.len() != 1 {
+        return usage_error("types: expected exactly one file");
+    }
+    let file = &rest[0];
+    let text = match read_source_file(file, false) {
+        Ok(t) => t,
+        Err(c) => return c,
+    };
+    let src = Source::new(file.clone(), text.clone());
+    let program = match parser::parse(&text) {
+        Ok(p) => p,
+        Err(d) => return report_error(&d, Some(&src), false, 2),
+    };
+    match types::check_program(&program) {
+        Ok(report) => {
+            for (name, ty) in &report.defs {
+                println!("{name} : {ty}");
+            }
+            println!("result : {}", report.result);
+            0
+        }
+        Err(d) => report_error(&d, Some(&src), false, 2),
+    }
+}
+
+fn cmd_fmt(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    let mut write = false;
+    let mut file: Option<String> = None;
+    for a in rest {
+        if a == "-w" || a == "--write" {
+            write = true;
+        } else if a.starts_with('-') && a != "-" {
+            return usage_error(&format!("fmt: unknown option `{a}`"));
+        } else if file.is_some() {
+            return usage_error("fmt: expected exactly one file");
+        } else {
+            file = Some(a.clone());
+        }
+    }
+    let Some(file) = file else {
+        return usage_error("fmt: missing <FILE.k0>");
+    };
+    let text = match read_source_file(&file, false) {
+        Ok(t) => t,
+        Err(c) => return c,
+    };
+    let src = Source::new(file.clone(), text.clone());
+    let program = match parser::parse(&text) {
+        Ok(p) => p,
+        Err(d) => return report_error(&d, Some(&src), false, 2),
+    };
+    let formatted = format::format_program(&program);
+    if write {
+        let content = if formatted.is_empty() {
+            String::new()
+        } else {
+            format!("{formatted}\n")
+        };
+        if let Err(e) = std::fs::write(&file, content) {
+            eprintln!("k0: cannot write `{file}`: {e}");
+            return 2;
+        }
+    } else {
+        println!("{formatted}");
+    }
+    0
+}
+
+fn cmd_compile(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    let mut out: Option<String> = None;
+    let mut file: Option<String> = None;
+    let mut i = 0usize;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "-o" || a == "--output" {
+            i += 1;
+            let Some(v) = rest.get(i) else {
+                return usage_error("compile: -o needs a path");
+            };
+            out = Some(v.clone());
+        } else if let Some(v) = a.strip_prefix("-o") {
+            if v.is_empty() {
+                return usage_error("compile: -o needs a path");
+            }
+            out = Some(v.to_string());
+        } else if a.starts_with('-') && a != "-" {
+            return usage_error(&format!("compile: unknown option `{a}`"));
+        } else if file.is_some() {
+            return usage_error("compile: expected exactly one input file");
+        } else {
+            file = Some(a.clone());
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        return usage_error("compile: missing <FILE.k0>");
+    };
+    let text = match read_source_file(&file, false) {
+        Ok(t) => t,
+        Err(c) => return c,
+    };
+    let src = Source::new(file.clone(), text.clone());
+    let module = match build_module(&file, &text) {
+        Ok(m) => m,
+        Err(d) => return report_error(&d, Some(&src), false, 2),
+    };
+    let out = out.unwrap_or_else(|| {
+        let mut p = PathBuf::from(&file);
+        p.set_extension("k0c");
+        p.to_string_lossy().to_string()
+    });
+    let bytes = module.serialize();
+    if let Err(e) = std::fs::write(&out, &bytes) {
+        eprintln!("k0: cannot write `{out}`: {e}");
+        return 2;
+    }
+    println!("{out}");
+    0
+}
+
+fn load_dis_module(path: &str) -> Result<bytecode::Module, Box<(diag::Diag, Option<Source>)>> {
+    if is_bytecode_path(path) {
+        let bytes = std::fs::read(path).map_err(|e| {
+            Box::new((
+                diag::Diag::bare("E0411", format!("cannot read bytecode `{path}`: {e}")),
+                None,
+            ))
+        })?;
+        let m = bytecode::Module::deserialize(&bytes).map_err(|d| Box::new((d, None)))?;
+        Ok(m)
+    } else {
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            Box::new((
+                diag::Diag::bare("E0411", format!("cannot read `{path}`: {e}")),
+                None,
+            ))
+        })?;
+        let src = Source::new(path.to_string(), text.clone());
+        match build_module(path, &text) {
+            Ok(m) => Ok(m),
+            Err(d) => Err(Box::new((d, Some(src)))),
+        }
+    }
+}
+
+fn cmd_dis(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    if rest.len() != 1 {
+        return usage_error("dis: expected exactly one file");
+    }
+    match load_dis_module(&rest[0]) {
+        Ok(m) => {
+            print!("{}", bytecode::disassemble(&m));
+            0
+        }
+        Err(boxed) => {
+            let (d, source) = *boxed;
+            report_error(&d, source.as_ref(), false, 2)
+        }
+    }
+}
+
+fn cmd_spec(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    let mut json = false;
+    for a in rest {
+        if a == "--json" {
+            json = true;
+        } else {
+            return usage_error(&format!("spec: unknown argument `{a}`"));
+        }
+    }
+    if json {
+        println!("{}", spec::spec_json());
+    } else {
+        print!("{}", spec::spec_text());
+    }
+    0
+}
+
+fn cmd_explain(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    match rest.len() {
+        0 => {
+            print!("{}", spec::explain_all());
+            0
+        }
+        1 => match spec::explain(&rest[0]) {
+            Some(text) => {
+                print!("{text}");
+                0
+            }
+            None => {
+                eprintln!(
+                    "k0 explain: unknown error code `{}` (run `k0 explain` to list codes)",
+                    rest[0]
+                );
+                2
+            }
+        },
+        _ => usage_error("explain: expected zero or one error code"),
+    }
+}
