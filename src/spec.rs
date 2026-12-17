@@ -3,7 +3,7 @@
 use crate::builtins::Builtin;
 use crate::bytecode::{MAX_ARGC, MAX_LIST_LEN, MAX_LOCALS};
 use crate::diag::json_escape;
-use crate::modules::MAX_IMPORT_DEPTH;
+use crate::modules::{MAX_IMPORT_DEPTH, MAX_MODULES, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES};
 use crate::parser::{MAX_AST_DEPTH, MAX_PARSE_DEPTH};
 use crate::types::MAX_TYPE_DEPTH;
 use crate::vm::{DEFAULT_MAX_DEPTH, DEFAULT_MAX_STEPS, HOST_DEPTH_LIMIT, MAX_TRACE};
@@ -33,13 +33,13 @@ block    = "(" expr { ";" expr } [ ";" ] ")"
 lambda   = "\" IDENT { "," IDENT } "." expr
 let      = "let" IDENT "=" expr ";" expr
 match    = "match" expr "{" arm { ";" arm } [ ";" ] "}"
-arm      = pattern "=>" expr
-pattern  = "_" | IDENT | INT | STRING | "true" | "false" | "()" | IDENT "(" pattern { "," pattern } ")"
+arm      = pattern { "|" pattern } [ "when" expr ] "=>" expr
+pattern  = "_" | IDENT | INT | STRING | "true" | "false" | "()" | IDENT "(" pattern { "," pattern } ")" | "[" [ pattern { "," pattern } ] "]"
 "#;
 
 pub const SOURCE_NOTES: &str = "Source is UTF-8. ASCII whitespace and newlines are insignificant; `#` starts a comment to end of line. `;` separates top-level items, arms and let values. Top-level `use \"path\";` imports another module (resolved relative to the importing file, optional `.k0` suffix; paths starting `std/` name embedded modules). Imports are flattened without namespaces; each module is loaded once and cycles are errors. `(a;b;c)` is a block: evaluate left to right, discard all but the last value, yield the last. All binary and call operators are left-associative. A lambda or let body extends as far right as possible; parenthesize it when used as an operand. Integer literals are decimal digits that fit in i64; there are no float literals. Strings use double quotes, escapes \\n \\r \\t \\0 \\\\ \\\" and \\u{HEX}; raw newlines inside strings are allowed.";
 
-pub const TYPE_NOTES: &str = "Int = signed 64-bit integer. Bool = true/false. Str = immutable Unicode text. [T] = list. (T1,...,Tn) -> R = n-ary function (no currying, no partial application). () = Unit. A named ADT is declared at top level as `type Name(a,...) = Variant(fields) | ...`; constructors are values and patterns, and may be used as first-class functions when they take fields. The prelude defines `Option(a) = Some(a) | None` and `Result(a,e) = Ok(a) | Err(e)`. Types are inferred with Hindley-Milner let-polymorphism; type declarations have implicitly quantified parameters and source has no type annotations on values. Top-level definitions are checked in order, may call themselves, and cannot see later definitions. Local let bindings and lambda parameters may shadow; top-level values, builtins and constructor names share one namespace and cannot be redefined. Types live in a separate namespace.";
+pub const TYPE_NOTES: &str = "Int = signed 64-bit integer. Bool = true/false. Str = immutable Unicode text. [T] = list. (T1,...,Tn) -> R = n-ary function (no currying, no partial application). () = Unit. A named ADT is declared at top level as `type Name(a,...) = Variant(fields) | ...`; constructors are values and patterns, and may be used as first-class functions when they take fields. The prelude defines `Option(a) = Some(a) | None`, `Result(a,e) = Ok(a) | Err(e)`, and the JSON data type `Json = JNull | JBool(Bool) | JNum(Int) | JStr(Str) | JArr([Json]) | JObj([JField])` with `JField = JField(Str, Json)`. Types are inferred with Hindley-Milner let-polymorphism; type declarations have implicitly quantified parameters and source has no type annotations on values. Top-level definitions are checked in order, may call themselves, and cannot see later definitions. Local let bindings and lambda parameters may shadow; top-level values, builtins and constructor names share one namespace and cannot be redefined. Types live in a separate namespace.";
 
 pub const SEMANTICS_NOTES: &[&str] = &[
     "Everything is an expression. `c?a:b` evaluates only the selected branch; && and || short-circuit.",
@@ -48,7 +48,7 @@ pub const SEMANTICS_NOTES: &[&str] = &[
     "`let x=v;e` evaluates v once, binds x (not recursively), then evaluates e.",
     "`(a;b;c)` is a block: each expression runs left to right and only the last value is kept. A let body is one expression, so write `let x=...;(step1;step2;result)` when the binding is needed by several steps. A block in tail position passes the tail position to its last expression.",
     "Tail calls in a function body (including through ?: branches and the final position of let, &&, ||) reuse the current frame: use them for loops.",
-    "`match e { p => body; ... }` tries arms in order, binds pattern variables only in that arm's body, and evaluates the first matching arm. Constructors match by name/tag and recursively match fields; literals match by value; a bare identifier is a nullary constructor or a fresh variable binding. Matching is conservatively checked at compile time (E0213) and can still fail at runtime with E0414 when nested patterns are refutable; add `_ => ...` as a catch-all.",
+    "`match e { p => body; ... }` tries arms in order, binds pattern variables only in that arm's guard/body, and evaluates the first matching arm. Constructors match by name/tag and recursively match fields; literals match by value; a bare identifier is a nullary constructor or a fresh variable binding. `p when cond => body` checks the Bool guard after binding; a false guard falls through to the next arm and guarded arms do not count toward exhaustiveness. `[p1,...,pn]` is an exact-length list pattern (no rest/cons pattern yet). Arm-level `p1 | p2 => body` is accepted and desugared by the parser into multiple arms (formatting expands it); `|` inside nested patterns is not accepted. Matching is conservatively checked at compile time (E0213) and can still fail at runtime with E0414 when nested patterns are refutable; add `_ => ...` as a catch-all.",
     "`/` truncates toward zero and `%` has the sign of the dividend. Integer overflow and division by zero are checked runtime errors.",
     "`++` concatenates Str. `==` and `!=` compare all non-function values structurally; comparing functions or constructors is a runtime error.",
     "Builtins and constructors are first-class values. `map`, `filter`, and `fold` invoke a function value; their callback calls consume steps and share the step budget. Fallible builtins `tryToInt`, `tryReadFile`, `tryWriteFile`, and safe `get` return `Result`/`Option` values instead of aborting.",
@@ -56,12 +56,12 @@ pub const SEMANTICS_NOTES: &[&str] = &[
     "Exit status: 0 success, 1 runtime error, 2 syntax/type/compile/CLI/I/O error.",
     "`--json` prints one JSON diagnostic on stdout (with a trace for runtime errors) instead of human text on stderr. Spans from imported files carry the file path.",
     "`k0 compile f.k0 -o f.k0c` writes a self-contained module (all loaded sources, constants, prototypes, constructor table, debug locations). `k0 run f.k0c` executes it without the original imported files.",
-    "`k0 test <FILE_OR_DIR>...` compiles and runs `.k0` files (directories are searched recursively), prints `ok`/`FAIL` per file plus a summary, and exits 1 if any fail. The embedded `std/test` module provides `assert(cond,msg)` and `assertEq(actual,expected,msg)`; a failing assertion aborts that test with E0412.",
+    "`k0 test [--json] [--filter SUBSTR] [--max-steps N] [--max-depth N] <FILE_OR_DIR>...` compiles and runs `.k0` files (directories recursive), prints `ok`/`FAIL` per file plus a summary, and exits 1 if any fail. `--json` captures each test's stdout/stderr and emits one JSON report; `--filter` selects paths containing SUBSTR; the budgets apply per file. The embedded `std/test` module provides `assert(cond,msg)` and `assertEq(actual,expected,msg)`; a failing assertion aborts that test with E0412. Embedded modules: std/list, std/str, std/test, std/map, std/path, std/option, std/result, std/json. std/map is an association-list map (O(n) get/put); std/json wrappers cover the prelude Json type and builtins `jsonParse`/`jsonStringify`.",
 ];
 
 pub fn limits_line() -> String {
     format!(
-        "max list length {MAX_LIST_LEN}; max parameters/call arguments {MAX_ARGC}; max locals {MAX_LOCALS}; max AST depth {MAX_AST_DEPTH}; max parser recursion {MAX_PARSE_DEPTH}; max inferred type depth {MAX_TYPE_DEPTH}; max import nesting {MAX_IMPORT_DEPTH}; max trace entries {MAX_TRACE}; max host callback depth {HOST_DEPTH_LIMIT}; default max steps {DEFAULT_MAX_STEPS} (--max-steps); default max depth {DEFAULT_MAX_DEPTH} frames (--max-depth)."
+        "max list length {MAX_LIST_LEN}; max parameters/call arguments {MAX_ARGC}; max locals {MAX_LOCALS}; max AST depth {MAX_AST_DEPTH}; max parser recursion {MAX_PARSE_DEPTH}; max inferred type depth {MAX_TYPE_DEPTH}; max import nesting {MAX_IMPORT_DEPTH}; max source bytes {MAX_SOURCE_BYTES}; max total source bytes {MAX_TOTAL_SOURCE_BYTES}; max modules {MAX_MODULES}; max trace entries {MAX_TRACE}; max host callback depth {HOST_DEPTH_LIMIT}; default max steps {DEFAULT_MAX_STEPS} (--max-steps); default max depth {DEFAULT_MAX_DEPTH} frames (--max-depth)."
     )
 }
 
@@ -165,7 +165,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "E0301",
         title: "program too large",
-        detail: "The compiler/type checker hit a fixed implementation limit: instructions, locals, constants, functions, parameters, call arguments, AST depth 256, parser recursion counter 256, or inferred type depth 1024. Split the program into smaller functions or flatten deeply nested expressions/types.",
+        detail: "The compiler/type checker/loader hit a fixed implementation limit: instructions, locals, constants, functions, parameters, call arguments, AST depth 256, parser recursion counter 256, inferred type depth 1024, one source file larger than 16 MiB, total loaded source larger than 64 MiB, or more than 1024 modules. Split the program, flatten deeply nested expressions/types, or reduce the source/import graph.",
     },
     ErrorDoc {
         code: "E0401",
@@ -342,7 +342,7 @@ pub fn spec_json() -> String {
         json_escape(TYPE_NOTES)
     ));
     s.push_str(&format!(
-        "\"semantics\":{},\"limits\":{{\"max_list_len\":{},\"max_args\":{},\"max_locals\":{},\"max_ast_depth\":{},\"max_parse_depth\":{},\"max_type_depth\":{},\"max_import_depth\":{},\"max_trace\":{},\"host_callback_depth\":{},\"default_max_steps\":{},\"default_max_depth\":{}}},",
+        "\"semantics\":{},\"limits\":{{\"max_list_len\":{},\"max_args\":{},\"max_locals\":{},\"max_ast_depth\":{},\"max_parse_depth\":{},\"max_type_depth\":{},\"max_import_depth\":{},\"max_source_bytes\":{},\"max_total_source_bytes\":{},\"max_modules\":{},\"max_trace\":{},\"host_callback_depth\":{},\"default_max_steps\":{},\"default_max_depth\":{}}},",
         json_str_array(SEMANTICS_NOTES),
         MAX_LIST_LEN,
         MAX_ARGC,
@@ -351,6 +351,9 @@ pub fn spec_json() -> String {
         MAX_PARSE_DEPTH,
         MAX_TYPE_DEPTH,
         MAX_IMPORT_DEPTH,
+        MAX_SOURCE_BYTES,
+        MAX_TOTAL_SOURCE_BYTES,
+        MAX_MODULES,
         MAX_TRACE,
         HOST_DEPTH_LIMIT,
         DEFAULT_MAX_STEPS,

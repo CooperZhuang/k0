@@ -102,7 +102,7 @@ k0 run [--json] [--max-steps N] [--max-depth N] <FILE.k0|FILE.k0c> [-- ARGS...]\
 k0 eval [--json] [--max-steps N] [--max-depth N] <SOURCE> [-- ARGS...]\n  \
 k0 check [--json] <FILE.k0>\n  \
 k0 types <FILE.k0>\n  \
-k0 test <FILE_OR_DIR>...\n  \
+k0 test [--json] [--filter S] [--max-steps N] [--max-depth N] <FILE_OR_DIR>...\n  \
 k0 fmt [-w] <FILE.k0>\n  \
 k0 compile [-o OUT.k0c] <FILE.k0>\n  \
 k0 dis <FILE.k0|FILE.k0c>\n  \
@@ -115,7 +115,7 @@ NOTES\n  \
 · --json prints machine-readable diagnostics on stdout; normal errors go to stderr.\n  \
 · Use `k0 spec` for the complete language reference, `k0 explain` for error codes.\n  \
 · Program arguments belong after `--`; stdin is read with readAll().\n  \
-· `k0 test` runs .k0 files (directories are searched recursively); files should end in a Unit result.\n  \
+· `k0 test` runs .k0 files (directories recursive); --json captures per-test stdout/stderr; --filter matches path substrings.\n  \
 · Source is UTF-8; .k0c files are compiled bytecode and run without recompiling.\n",
         spec::VERSION
     )

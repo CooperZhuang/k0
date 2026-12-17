@@ -19,6 +19,11 @@ use crate::diag::{Diag, Source, Span};
 use crate::parser;
 
 pub const MAX_IMPORT_DEPTH: usize = 64;
+/// Deterministic compile-time input bounds: one source file, all loaded
+/// sources together, and the number of loaded modules.
+pub const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_TOTAL_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_MODULES: usize = 1024;
 
 const STDLIB: &[(&str, &str)] = &[
     ("std/list", include_str!("../stdlib/list.k0")),
@@ -86,6 +91,18 @@ pub fn load(entry_name: &str, entry_text: &str) -> Result<Loaded, Box<LoadError>
         stack_names: Vec::new(),
         out: Vec::new(),
     };
+    if entry_text.len() > MAX_SOURCE_BYTES {
+        return Err(Box::new(LoadError {
+            diag: Diag::bare(
+                "E0301",
+                format!(
+                    "entry source `{entry_name}` is too large ({} bytes; limit {MAX_SOURCE_BYTES})",
+                    entry_text.len()
+                ),
+            ),
+            source: Source::default(),
+        }));
+    }
     loader
         .load_module(&key, entry_name, entry_text.to_string(), dir)
         .map_err(|mut e| {
@@ -228,6 +245,30 @@ impl Loader {
             return Err(self.err(Diag::new(
                 "E0603",
                 format!("import nesting exceeds {MAX_IMPORT_DEPTH} modules"),
+                span,
+            )));
+        }
+        if self.source.files.len() >= MAX_MODULES {
+            return Err(self.err(Diag::new(
+                "E0301",
+                format!("too many imported modules (limit {MAX_MODULES})"),
+                span,
+            )));
+        }
+        if text.len() > MAX_SOURCE_BYTES {
+            return Err(self.err(Diag::new(
+                "E0301",
+                format!(
+                    "source `{display}` is too large ({} bytes; limit {MAX_SOURCE_BYTES})",
+                    text.len()
+                ),
+                span,
+            )));
+        }
+        if self.source.total_len.saturating_add(text.len()) > MAX_TOTAL_SOURCE_BYTES {
+            return Err(self.err(Diag::new(
+                "E0301",
+                format!("total loaded source exceeds {MAX_TOTAL_SOURCE_BYTES} bytes (limit)"),
                 span,
             )));
         }

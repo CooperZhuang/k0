@@ -1,0 +1,135 @@
+{
+  "mode": "mock",
+  "model": null,
+  "base_url": null,
+  "k0_version": "k0 0.3.0",
+  "max_repairs": 1,
+  "results": [
+    {
+      "task": "t1_fib",
+      "language": "k0",
+      "ok": true,
+      "attempts": 1,
+      "code": "fib(n)=n<2?n:fib(n-1)+fib(n-2);print(fib(25))\n",
+      "error": "",
+      "expected": "75025\n"
+    },
+    {
+      "task": "t2_fizzbuzz",
+      "language": "k0",
+      "ok": true,
+      "attempts": 1,
+      "code": "fizz(i)=i%15==0?\"FizzBuzz\":i%3==0?\"Fizz\":i%5==0?\"Buzz\":show(i);print(join(map(fizz,range(1,101)),\"\\n\"))\n",
+      "error": "",
+      "expected": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n16\n17\nFizz\n19\nBuzz\nFizz\n22\n23\nFizz\nBuzz\n26\nFizz\n28\n29\nFizzBuzz\n31\n32\nFizz\n34\nBuzz\nFizz\n37\n38\nFizz\nBuzz\n41\nFizz\n43\n44\nFizzBuzz\n46\n47\nFizz\n49\nBuzz\nFizz\n52\n53\nFizz\nBuzz\n56\nFizz\n58\n59\nFizzBuzz\n61\n62\nFizz\n64\nBuzz\nFizz\n67\n68\nFizz\nBuzz\n71\nFizz\n73\n74\nFizzBuzz\n76\n77\nFizz\n79\nBuzz\nFizz\n82\n83\nFizz\nBuzz\n86\nFizz\n88\n89\nFizzBuzz\n91\n92\nFizz\n94\nBuzz\nFizz\n97\n98\nFizz\nBuzz\n"
+    },
+    {
+      "task": "t3_quicksort",
+      "language": "k0",
+      "ok": true,
+      "attempts": 1,
+      "code": "qsort(xs)=len(xs)<2?xs:let p=nth(xs,0);let rest=slice(xs,1,len(xs));concat(concat(qsort(filter(\\x.x<p,rest)),filter(\\x.x==p,xs)),qsort(filter(\\x.x>p,rest)));print(qsort([5,3,9,1,5,2,8]))\n",
+      "error": "",
+      "expected": "[1, 2, 3, 5, 5, 8, 9]\n"
+    },
+    {
+      "task": "t5_tail_sum",
+      "language": "k0",
+      "ok": true,
+      "attempts": 1,
+      "code": "sum(n,a)=n==0?a:sum(n-1,a+n);print(sum(1000000,0))\n",
+      "error": "",
+      "expected": "500000500000\n"
+    },
+    {
+      "task": "t6_primes",
+      "language": "k0",
+      "ok": true,
+      "attempts": 1,
+      "code": "prime(n)=n>1&&filter(\\d.n%d==0,range(2,n))==[];print(filter(prime,range(2,30)))\n",
+      "error": "",
+      "expected": "[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]\n"
+    },
+    {
+      "task": "t7_compose",
+      "language": "k0",
+      "ok": true,
+      "attempts": 1,
+      "code": "twice(f)=\\x.f(f(x));compose(f,g)=\\x.f(g(x));print(compose(\\x.x+1,twice(\\x.x*2))(3))\n",
+      "error": "",
+      "expected": "13\n"
+    },
+    {
+      "summary": {
+        "language": "k0",
+        "passed": 6,
+        "total": 6,
+        "prompt_tokens": 0,
+        "completion_tokens": 0
+      }
+    },
+    {
+      "task": "t1_fib",
+      "language": "python",
+      "ok": true,
+      "attempts": 1,
+      "code": "def fib(n):\n    return n if n < 2 else fib(n - 1) + fib(n - 2)\n\n\nprint(fib(25))\n",
+      "error": "",
+      "expected": "75025\n"
+    },
+    {
+      "task": "t2_fizzbuzz",
+      "language": "python",
+      "ok": true,
+      "attempts": 1,
+      "code": "def fizz(i):\n    if i % 15 == 0:\n        return \"FizzBuzz\"\n    if i % 3 == 0:\n        return \"Fizz\"\n    if i % 5 == 0:\n        return \"Buzz\"\n    return str(i)\n\n\nprint(\"\\n\".join(map(fizz, range(1, 101))))\n",
+      "error": "",
+      "expected": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n16\n17\nFizz\n19\nBuzz\nFizz\n22\n23\nFizz\nBuzz\n26\nFizz\n28\n29\nFizzBuzz\n31\n32\nFizz\n34\nBuzz\nFizz\n37\n38\nFizz\nBuzz\n41\nFizz\n43\n44\nFizzBuzz\n46\n47\nFizz\n49\nBuzz\nFizz\n52\n53\nFizz\nBuzz\n56\nFizz\n58\n59\nFizzBuzz\n61\n62\nFizz\n64\nBuzz\nFizz\n67\n68\nFizz\nBuzz\n71\nFizz\n73\n74\nFizzBuzz\n76\n77\nFizz\n79\nBuzz\nFizz\n82\n83\nFizz\nBuzz\n86\nFizz\n88\n89\nFizzBuzz\n91\n92\nFizz\n94\nBuzz\nFizz\n97\n98\nFizz\nBuzz\n"
+    },
+    {
+      "task": "t3_quicksort",
+      "language": "python",
+      "ok": true,
+      "attempts": 1,
+      "code": "def qsort(xs):\n    if len(xs) < 2:\n        return xs\n    p = xs[0]\n    rest = xs[1:]\n    return qsort([x for x in rest if x < p]) + [x for x in xs if x == p] + qsort([x for x in rest if x > p])\n\n\nprint(qsort([5, 3, 9, 1, 5, 2, 8]))\n",
+      "error": "",
+      "expected": "[1, 2, 3, 5, 5, 8, 9]\n"
+    },
+    {
+      "task": "t5_tail_sum",
+      "language": "python",
+      "ok": true,
+      "attempts": 1,
+      "code": "def total(n):\n    acc = 0\n    while n > 0:\n        acc += n\n        n -= 1\n    return acc\n\n\nprint(total(1000000))\n",
+      "error": "",
+      "expected": "500000500000\n"
+    },
+    {
+      "task": "t6_primes",
+      "language": "python",
+      "ok": true,
+      "attempts": 1,
+      "code": "def prime(n):\n    return n > 1 and [d for d in range(2, n) if n % d == 0] == []\n\n\nprint(list(filter(prime, range(2, 30))))\n",
+      "error": "",
+      "expected": "[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]\n"
+    },
+    {
+      "task": "t7_compose",
+      "language": "python",
+      "ok": true,
+      "attempts": 1,
+      "code": "def twice(f):\n    return lambda x: f(f(x))\n\n\ndef compose(f, g):\n    return lambda x: f(g(x))\n\n\nprint(compose(lambda x: x + 1, twice(lambda x: x * 2))(3))\n",
+      "error": "",
+      "expected": "13\n"
+    },
+    {
+      "summary": {
+        "language": "python",
+        "passed": 6,
+        "total": 6,
+        "prompt_tokens": 0,
+        "completion_tokens": 0
+      }
+    }
+  ]
+}

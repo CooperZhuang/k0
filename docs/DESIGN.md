@@ -1,6 +1,6 @@
 # 设计记录
 
-版本 0.2.0。规范见 [`SPEC.md`](SPEC.md)。这是一个玩票项目，下面记录的是当前实现的取舍，不是稳定性或安全承诺。
+版本 0.3.0。规范见 [`SPEC.md`](SPEC.md)。JIT/AOT 路线见 [`ENGINE.md`](ENGINE.md)。这是一个玩票项目，下面记录的是当前实现的取舍，不是稳定性或安全承诺。
 
 ## 问题
 
@@ -65,7 +65,7 @@ modules.rs  use 解析、文件读取、std 表、去重/循环/深度、全局 
 adt.rs      预置 Option/Result、构造器表、ID 与 arity、重复/保留名检查
 types.rs    HM：fresh/occurs/unify/generalize/instantiate；Ty::Adt；模式检查、构造器方案、保守穷尽
 compiler.rs AST → FnProto：局部槽、捕获、upvalue、absolute jumps、尾调用、TestCtor/GetField/MatchFail
-bytecode.rs v3 模块/源码列表/常量/原型/构造器表/全局/指令；读取器边界检查、validate、dis
+bytecode.rs v4 模块/源码列表/常量/原型/构造器表/全局/指令（含列表模式/守卫）；读取器边界检查、validate、dis
 vm.rs       栈式 VM：帧、按值捕获闭包、尾调用复用帧、ADT 值/构造器调用、步数与深度、内置
 format.rs    AST → 规范单行源码（含 use/type/match/模式）；quote_str
 spec.rs      grammar/语义/内置文档/错误码注册表；文本与 JSON 两个版本
@@ -86,7 +86,7 @@ source → modules::load（解析每个文件 → span 平移 → 展开 use）
 - **ADT 运行时**：`ValueKind::Adt(Rc<AdtValue { ctor, fields }>)` 表示已构造值；`ValueKind::Ctor(u32)` 表示非空构造器函数。`Constant::Ctor(id)` 在 VM 里按 `module.ctors[id].arity` 决定得到值还是函数。`TestCtor`/`GetField`/`MatchFail` 是 0.2 新增指令；`show` 与 `==` 的结构遍历用显式工作栈，ADT/list/闭包值的释放由 `Value` 的自定义 `Drop` 用工作栈完成（唯一 Rc 才展开，共享 Rc 只减计数），因此深层递归 ADT（如 20,000 层 `Nat`）不会耗尽 Rust 栈。函数与未应用构造器不能比较/显示。`Module.ctors` 固定按预置 Option/Result 优先、再源码顺序分配全局 tag；每个模块都带完整表。
 - **可恢复错误**：`tryToInt`/`tryReadFile`/`tryWriteFile`/`get`/`getEnv` 返回预置 ADT 的 `Ok`/`Err` 或 `Some`/`None` 值；失败的 OS/解析信息放在 Err 字符串里。原有 `toInt`/`readFile`/`writeFile`/`error` 的终止语义保持不变；`eprint` 写 stderr 并报告 E0411。强制版本只提供这些原语，没有异常捕获。
 - **运行时错误**：每条指令带 span；错误从内层 `run_frames_inner` 返回时逐层附上活动帧（最多 32 条，最内层在前）。`--json` 通过同一 `Source` 输出 `file/line/col/endLine/endCol`，trace 也带文件。
-- **字节码 v3**：自包含，保存 `sources: Vec<(name,text)>`（按加载顺序拼接后的全局 span 空间）、constants、protos、ctors、globals、每指令 debug span。读取器使用带边界检查的切片，长度字段不直接预分配不可信内存；`validate` 检查所有索引/跳转/局部/捕获/原型/常量（含 `Ctor` id）、每函数 `Return` 结尾、locations 与 code 对齐。`deserialize_never_panics_on_mutated_bytes` 对每个字节异或后仍不 panic。
+- **字节码 v4**：自包含，保存 `sources: Vec<(name,text)>`（按加载顺序拼接后的全局 span 空间）、constants、protos、ctors、globals、每指令 debug span。读取器使用带边界检查的切片，长度字段不直接预分配不可信内存；`validate` 检查所有索引/跳转/局部/捕获/原型/常量（含 `Ctor` id）、每函数 `Return` 结尾、locations 与 code 对齐。`deserialize_never_panics_on_mutated_bytes` 对每个字节异或后仍不 panic。
 - **确定性**：源码编译得到的 `Module` 在重复编译时逐字节一致（`compile_is_deterministic`）；序列化固定顺序 little-endian；全局槽与构造器 ID 按源/加载顺序分配，不依赖 HashMap 迭代序。HashMap 只做查找。
 - **嵌套边界**：parser 递归计数上限 256、AST 深度上限 256（迭代检查）、类型深度上限 1024、导入嵌套 64；超限 `E0301`/`E0603`。`deep`/`occurs` 等用引用跟随变量，避免嵌套类型平方复制。
 - **测试运行器**：`k0 test` 在 CLI 层发现 `.k0` 文件（目录递归、排序、去重），对每个文件走同一条加载/类型检查/编译/VM 路径；文件相互独立，失败不阻止后续文件，最后汇总。测试文件通常 `use "std/test";` 并以返回 Unit 的断言结束。
@@ -112,12 +112,13 @@ K0 **不是** OS 沙箱：`readFile`/`writeFile` 和 `tryReadFile`/`tryWriteFile
 
 - **Token**：7 个原任务，K0 规范形式对 Python 降低 20.5%（DeepSeek-V3）、22.9%（`o200k_base`）、23.4%（`cl100k_base`）。这是保守口径：K0 也显式 `print`，未利用顶层结果自动打印；Python 基线为正常写法，并另比 `ast.unparse` 去空行的规范化版本（−20.1% / −22.9% / −23.6%）。逐题数据见 [`../bench/RESULTS.md`](../bench/RESULTS.md)。
 - **执行**：0.2.0 本机 `fib(30)` 约 487 ms（CPython 67 ms），尾递归求和 1,000,000 项约 227 ms（CPython 44 ms）；小任务约 3–4 ms（CPython 约 14 ms）。0.2 的常数因子优化相对首版在六个负载上为 1.14–1.31×；方法与数据见 [`../bench/OPTIMIZATION.md`](../bench/OPTIMIZATION.md)。
-- **正确性**：49 项测试通过（22 单元、25 CLI 集成、2 示例），含随机 AST 的格式化/解析往返、`.k0c` 往返执行、逐字节异或扰动不 panic、全部 41 个错误码的触发与登记、10 个示例从源码和字节码两条路径执行、模块/ADT/错误处理/测试运行器回归、损坏字节码拒绝、嵌套/类型深度诊断与 CLI I/O 边界。`cargo clippy --all-targets -- -D warnings` 零告警。
+- **正确性**：53 项测试通过（24 单元、27 CLI 集成、2 示例），含随机 AST 的格式化/解析往返、`.k0c` 往返执行、逐字节异或扰动不 panic、全部 41 个错误码的触发与登记、10 个示例从源码和字节码两条路径执行、模块/ADT/错误处理/测试运行器回归、损坏字节码拒绝、嵌套/类型深度诊断与 CLI I/O 边界。`cargo clippy --all-targets -- -D warnings` 零告警。
 
 ## 已知限制与后续可做的事
 
-- 模块是扁平导入，无命名空间/包管理器/版本锁/私有导出；跨模块同名就是 E0206。大项目需要手工避免重名。
-- 模式匹配缺列表模式、or 模式、守卫、完整嵌套穷尽分析；静态错误 `E0213` 只覆盖保守情形，运行时仍可能 E0414。
+- 模块是扁平导入，无命名空间/包管理器/版本锁/私有导出；跨模块同名就是 E0206。大项目需要手工避免重名（0.3 未完成命名空间，仍是首要缺口）。
+- 模式匹配已有守卫、精确长度列表模式与 arm 级 or（解析展开）；仍缺 rest/cons 列表模式、嵌套 or、完整嵌套穷尽分析；静态错误 `E0213` 只覆盖保守情形，运行时仍可能 E0414。
 - 无浮点、record、异常捕获、并发、宏、FFI、JIT 或原生 AOT；无编辑器/LSP 集成；`k0 test` 无 JSON/过滤/并发隔离。
 - 没有实现“生产级”运维特性：没有信号/超时沙箱、没有内存配额（字符串/导入大小）、没有稳定 ABI 承诺；`.k0c` 只在不跨版本使用。
-- Token 优势是中等（约 20–23%），不是数量级；没有测真实模型生成 K0 的首次通过率、修复轮数或最终任务成功率。下一步若验证 AI-first 假设，应跑多模型 A/B：同一任务集、同样工具循环、测通过率、往返次数和总 token，而不只是源码 token。
+- Token 优势是中等（约 20–23%），不是数量级；`bench/ai_eval.py` 已提供多模型/修复轮次 harness 与 mock 冒烟，但本机没有模型 API 凭据，真实 A/B 数据尚未采集。
+- JIT/AOT 未实现；[`ENGINE.md`](ENGINE.md) 给出 AOT→C 优先于 JIT 的路线、分阶段门槛与风险，后续必须先做数值子集原型并以同机实测验证。0.3 新增 JSON/字符串/目录/Map 标准库与 CI/发布工作流；资源上限扩展到源码字节/模块数。

@@ -1637,7 +1637,7 @@ fn spec_is_complete_and_json_is_machine_readable() {
     let o = k0(&["spec", "--json"]);
     assert_eq!(o.code, 0, "stderr {}", o.stderr);
     let j = json_out(&o);
-    assert_eq!(j.get("version").and_then(J::str), Some("0.2.0"));
+    assert_eq!(j.get("version").and_then(J::str), Some("0.3.0"));
     let grammar = j.get("grammar").and_then(J::str).unwrap();
     assert!(grammar.contains("program  ="));
     assert!(grammar.contains("lambda   ="));
