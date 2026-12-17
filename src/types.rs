@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::adt::Layout;
 use crate::ast::*;
 use crate::builtins::Builtin;
 use crate::diag::{Diag, Span};
@@ -15,6 +16,8 @@ pub enum Ty {
     Str,
     Unit,
     List(Box<Ty>),
+    /// Named ADT with type arguments, e.g. `Option(Int)`.
+    Adt(String, Vec<Ty>),
     Fun(Vec<Ty>, Box<Ty>),
     Var(u32),
 }
@@ -60,7 +63,9 @@ enum UnifyErr {
 }
 
 pub fn check_program(program: &Program) -> Result<TypeReport, Diag> {
-    let mut inf = Infer::new();
+    let layout = crate::adt::collect(program)?;
+    let ctor_schemes = build_ctor_schemes(&layout)?;
+    let mut inf = Infer::new(layout, ctor_schemes);
     let mut last_ty = Ty::Unit;
     for item in &program.items {
         match item {
@@ -72,8 +77,9 @@ pub fn check_program(program: &Program) -> Result<TypeReport, Diag> {
             Item::Expr(e) => {
                 last_ty = inf.infer_expr(e)?;
             }
-            Item::Use { .. } => {
-                // The loader removes use declarations before type checking.
+            Item::Use { .. } | Item::Type(_) => {
+                // Imports are stripped by the loader; type declarations were
+                // registered by `adt::collect` above.
             }
         }
     }
@@ -93,16 +99,20 @@ struct Infer {
     next_var: u32,
     scopes: Vec<HashMap<String, Scheme>>,
     globals: HashMap<String, Scheme>,
+    ctor_schemes: HashMap<String, Scheme>,
+    layout: Layout,
     defs: Vec<(String, String)>,
 }
 
 impl Infer {
-    fn new() -> Infer {
+    fn new(layout: Layout, ctor_schemes: HashMap<String, Scheme>) -> Infer {
         Infer {
             subst: Vec::new(),
             next_var: 0,
             scopes: Vec::new(),
             globals: HashMap::new(),
+            ctor_schemes,
+            layout,
             defs: Vec::new(),
         }
     }
@@ -144,6 +154,9 @@ impl Infer {
         let t = self.shallow_ref(t);
         match t {
             Ty::List(x) => Ty::List(Box::new(self.deep(x))),
+            Ty::Adt(name, args) => {
+                Ty::Adt(name.clone(), args.iter().map(|a| self.deep(a)).collect())
+            }
             Ty::Fun(ps, r) => Ty::Fun(
                 ps.iter().map(|p| self.deep(p)).collect(),
                 Box::new(self.deep(r)),
@@ -157,6 +170,7 @@ impl Infer {
         match t {
             Ty::Var(v) => *v == id,
             Ty::List(x) => self.occurs(id, x),
+            Ty::Adt(_, args) => args.iter().any(|a| self.occurs(id, a)),
             Ty::Fun(ps, r) => ps.iter().any(|p| self.occurs(id, p)) || self.occurs(id, r),
             _ => false,
         }
@@ -188,6 +202,15 @@ impl Infer {
             | (Ty::Str, Ty::Str)
             | (Ty::Unit, Ty::Unit) => Ok(()),
             (Ty::List(x), Ty::List(y)) => self.unify(x, y),
+            (Ty::Adt(n1, a1), Ty::Adt(n2, a2)) => {
+                if n1 != n2 || a1.len() != a2.len() {
+                    return Err(UnifyErr::Mismatch(a.clone(), b.clone()));
+                }
+                for (x, y) in a1.iter().zip(a2.iter()) {
+                    self.unify(x, y)?;
+                }
+                Ok(())
+            }
             (Ty::Fun(p1, r1), Ty::Fun(p2, r2)) => {
                 if p1.len() != p2.len() {
                     return Err(UnifyErr::Arity(p1.len(), p2.len()));
@@ -308,6 +331,9 @@ impl Infer {
         if let Some(s) = self.globals.get(name) {
             return Some(s.clone());
         }
+        if let Some(s) = self.ctor_schemes.get(name) {
+            return Some(s.clone());
+        }
         Builtin::by_name(name).map(|b| b.scheme())
     }
 
@@ -360,6 +386,13 @@ impl Infer {
                 name_span,
             ));
         }
+        if self.ctor_schemes.contains_key(name) {
+            return Err(Diag::new(
+                "E0206",
+                format!("`{name}` is a constructor name and cannot be redefined"),
+                name_span,
+            ));
+        }
         let tv = self.fresh();
         self.globals
             .insert(name.to_string(), Scheme::mono(tv.clone()));
@@ -392,6 +425,197 @@ impl Infer {
             .push((name.to_string(), scheme_to_string(&scheme)));
         self.globals.insert(name.to_string(), scheme);
         Ok(())
+    }
+
+    fn check_pattern(
+        &mut self,
+        pat: &Pattern,
+        expected: &Ty,
+        bindings: &mut HashMap<String, Scheme>,
+    ) -> Result<(), Diag> {
+        match &pat.kind {
+            PatternKind::Wildcard => Ok(()),
+            PatternKind::Name(name) => {
+                if self.ctor_schemes.contains_key(name) {
+                    self.check_ctor_pattern(name, &[], expected, bindings, pat.span)
+                } else {
+                    if bindings.contains_key(name) {
+                        return Err(Diag::new(
+                            "E0207",
+                            format!("duplicate binding `{name}` in pattern"),
+                            pat.span,
+                        ));
+                    }
+                    bindings.insert(name.clone(), Scheme::mono(expected.clone()));
+                    Ok(())
+                }
+            }
+            PatternKind::Int(_) => self.require(expected, &Ty::Int, pat.span, "integer pattern"),
+            PatternKind::Bool(_) => self.require(expected, &Ty::Bool, pat.span, "boolean pattern"),
+            PatternKind::Str(_) => self.require(expected, &Ty::Str, pat.span, "string pattern"),
+            PatternKind::Unit => self.require(expected, &Ty::Unit, pat.span, "unit pattern"),
+            PatternKind::Ctor { name, args } => {
+                self.check_ctor_pattern(name, args, expected, bindings, pat.span)
+            }
+        }
+    }
+
+    fn check_ctor_pattern(
+        &mut self,
+        name: &str,
+        args: &[Pattern],
+        expected: &Ty,
+        bindings: &mut HashMap<String, Scheme>,
+        span: Span,
+    ) -> Result<(), Diag> {
+        let Some(scheme) = self.ctor_schemes.get(name).cloned() else {
+            return Err(Diag::new(
+                "E0212",
+                format!("`{name}` is not a constructor and cannot take pattern arguments"),
+                span,
+            ));
+        };
+        let ty = self.instantiate(&scheme);
+        match ty {
+            Ty::Fun(fields, ret) => {
+                if args.len() != fields.len() {
+                    return Err(Diag::new(
+                        "E0204",
+                        format!(
+                            "constructor `{name}` expects {} pattern argument(s), got {}",
+                            fields.len(),
+                            args.len()
+                        ),
+                        span,
+                    ));
+                }
+                if let Err(err) = self.unify(expected, &ret) {
+                    return Err(self.diag_from_unify(err, span, &format!("pattern `{name}`")));
+                }
+                for (a, f) in args.iter().zip(fields.iter()) {
+                    self.check_pattern(a, f, bindings)?;
+                }
+                Ok(())
+            }
+            other => {
+                if !args.is_empty() {
+                    return Err(Diag::new(
+                        "E0204",
+                        format!("constructor `{name}` takes no arguments"),
+                        span,
+                    ));
+                }
+                if let Err(err) = self.unify(expected, &other) {
+                    return Err(self.diag_from_unify(err, span, &format!("pattern `{name}`")));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn pattern_catches_all(&self, pat: &Pattern) -> bool {
+        match &pat.kind {
+            PatternKind::Wildcard => true,
+            PatternKind::Name(name) => !self.ctor_schemes.contains_key(name),
+            _ => false,
+        }
+    }
+
+    fn check_match_exhaustive(
+        &self,
+        scrutinee_ty: &Ty,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<(), Diag> {
+        if arms.iter().any(|a| self.pattern_catches_all(&a.pattern)) {
+            return Ok(());
+        }
+        let ty = self.deep(scrutinee_ty);
+        match ty {
+            Ty::Adt(name, _) => {
+                let Some(&adt_id) = self.layout.adt_by_name.get(&name) else {
+                    return Ok(());
+                };
+                let adt = &self.layout.adts[adt_id as usize];
+                let mut covered = HashSet::new();
+                for arm in arms {
+                    let ctor = match &arm.pattern.kind {
+                        PatternKind::Name(n) => self.layout.ctor_by_name.get(n).copied(),
+                        PatternKind::Ctor { name, .. } => {
+                            self.layout.ctor_by_name.get(name).copied()
+                        }
+                        _ => None,
+                    };
+                    if let Some(cid) = ctor
+                        && adt.variants.iter().any(|v| v.ctor.id == cid)
+                    {
+                        covered.insert(cid);
+                    }
+                }
+                let missing: Vec<String> = adt
+                    .variants
+                    .iter()
+                    .filter(|v| !covered.contains(&v.ctor.id))
+                    .map(|v| v.ctor.name.clone())
+                    .collect();
+                if missing.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Diag::new(
+                        "E0213",
+                        format!(
+                            "non-exhaustive match on `{name}`: missing constructor(s) {}",
+                            missing.join(", ")
+                        ),
+                        span,
+                    ))
+                }
+            }
+            Ty::Bool => {
+                let mut seen_true = false;
+                let mut seen_false = false;
+                for arm in arms {
+                    if let PatternKind::Bool(b) = arm.pattern.kind {
+                        if b {
+                            seen_true = true;
+                        } else {
+                            seen_false = true;
+                        }
+                    }
+                }
+                if seen_true && seen_false {
+                    Ok(())
+                } else {
+                    let missing = if seen_true { "false" } else { "true" };
+                    Err(Diag::new(
+                        "E0213",
+                        format!(
+                            "non-exhaustive match on Bool: missing `{missing}` (or a wildcard `_` arm)"
+                        ),
+                        span,
+                    ))
+                }
+            }
+            Ty::Unit => {
+                if arms
+                    .iter()
+                    .any(|a| matches!(a.pattern.kind, PatternKind::Unit))
+                {
+                    Ok(())
+                } else {
+                    Err(Diag::new(
+                        "E0213",
+                        "non-exhaustive match on (): add a `()` or wildcard arm",
+                        span,
+                    ))
+                }
+            }
+            _ => Err(Diag::new(
+                "E0213",
+                "non-exhaustive match: add a wildcard `_ => ...` arm (or cover all constructors)",
+                span,
+            )),
+        }
     }
 
     fn infer_expr(&mut self, e: &Expr) -> Result<Ty, Diag> {
@@ -544,6 +768,23 @@ impl Infer {
                 }
                 Ok(self.deep(&t1))
             }
+            ExprKind::Match { scrutinee, arms } => {
+                let st = self.infer_expr(scrutinee)?;
+                let result = self.fresh();
+                for arm in arms {
+                    let mut bindings = HashMap::new();
+                    self.check_pattern(&arm.pattern, &st, &mut bindings)?;
+                    self.scopes.push(bindings);
+                    let body_ty = self.infer_expr(&arm.body);
+                    self.scopes.pop();
+                    let body_ty = body_ty?;
+                    if let Err(err) = self.unify(&result, &body_ty) {
+                        return Err(self.diag_from_unify(err, arm.body.span, "match arms"));
+                    }
+                }
+                self.check_match_exhaustive(&st, arms, span)?;
+                Ok(self.deep(&result))
+            }
             ExprKind::Unary { op, operand } => {
                 let t = self.infer_expr(operand)?;
                 match op {
@@ -640,6 +881,10 @@ fn replace_vars(t: &Ty, map: &HashMap<u32, u32>) -> Ty {
             None => Ty::Var(*v),
         },
         Ty::List(x) => Ty::List(Box::new(replace_vars(x, map))),
+        Ty::Adt(name, args) => Ty::Adt(
+            name.clone(),
+            args.iter().map(|a| replace_vars(a, map)).collect(),
+        ),
         Ty::Fun(ps, r) => Ty::Fun(
             ps.iter().map(|p| replace_vars(p, map)).collect(),
             Box::new(replace_vars(r, map)),
@@ -654,6 +899,11 @@ fn collect_ty_vars(t: &Ty, out: &mut HashSet<u32>) {
             out.insert(*v);
         }
         Ty::List(x) => collect_ty_vars(x, out),
+        Ty::Adt(_, args) => {
+            for a in args {
+                collect_ty_vars(a, out);
+            }
+        }
         Ty::Fun(ps, r) => {
             for p in ps {
                 collect_ty_vars(p, out);
@@ -673,6 +923,11 @@ fn type_depth_exceeds(t: &Ty, max_depth: usize) -> bool {
         let child_depth = depth + 1;
         match t {
             Ty::List(x) => stack.push((x, child_depth)),
+            Ty::Adt(_, args) => {
+                for a in args {
+                    stack.push((a, child_depth));
+                }
+            }
             Ty::Fun(ps, r) => {
                 for p in ps {
                     stack.push((p, child_depth));
@@ -708,6 +963,95 @@ fn var_name(idx: usize) -> String {
     }
 }
 
+fn resolve_type_expr(
+    t: &TypeExpr,
+    params: &HashMap<String, Ty>,
+    layout: &Layout,
+) -> Result<Ty, Diag> {
+    match &t.kind {
+        TypeExprKind::Unit => Ok(Ty::Unit),
+        TypeExprKind::List(inner) => Ok(Ty::List(Box::new(resolve_type_expr(
+            inner, params, layout,
+        )?))),
+        TypeExprKind::Named(name, args) => {
+            if let Some(p) = params.get(name) {
+                if !args.is_empty() {
+                    return Err(Diag::new(
+                        "E0211",
+                        format!("type parameter `{name}` cannot take type arguments"),
+                        t.span,
+                    ));
+                }
+                return Ok(p.clone());
+            }
+            let builtin = match name.as_str() {
+                "Int" => Some(Ty::Int),
+                "Bool" => Some(Ty::Bool),
+                "Str" => Some(Ty::Str),
+                _ => None,
+            };
+            if let Some(b) = builtin {
+                if !args.is_empty() {
+                    return Err(Diag::new(
+                        "E0211",
+                        format!("builtin type `{name}` takes no type arguments"),
+                        t.span,
+                    ));
+                }
+                return Ok(b);
+            }
+            let Some(adt_id) = layout.adt_by_name.get(name).copied() else {
+                return Err(Diag::new("E0210", format!("unknown type `{name}`"), t.span));
+            };
+            let adt = &layout.adts[adt_id as usize];
+            if args.len() != adt.params.len() {
+                return Err(Diag::new(
+                    "E0211",
+                    format!(
+                        "type `{name}` expects {} type argument(s), got {}",
+                        adt.params.len(),
+                        args.len()
+                    ),
+                    t.span,
+                ));
+            }
+            let mut resolved = Vec::with_capacity(args.len());
+            for a in args {
+                resolved.push(resolve_type_expr(a, params, layout)?);
+            }
+            Ok(Ty::Adt(name.clone(), resolved))
+        }
+    }
+}
+
+fn build_ctor_schemes(layout: &Layout) -> Result<HashMap<String, Scheme>, Diag> {
+    let mut out = HashMap::new();
+    for adt in &layout.adts {
+        let vars: Vec<u32> = (0..adt.params.len() as u32).collect();
+        let mut params = HashMap::new();
+        for (i, name) in adt.params.iter().enumerate() {
+            params.insert(name.clone(), Ty::Var(i as u32));
+        }
+        let result_ty = Ty::Adt(
+            adt.name.clone(),
+            (0..adt.params.len() as u32).map(Ty::Var).collect(),
+        );
+        for v in &adt.variants {
+            let mut field_tys = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                field_tys.push(resolve_type_expr(f, &params, layout)?);
+            }
+            let ty = if field_tys.is_empty() {
+                result_ty.clone()
+            } else {
+                Ty::Fun(field_tys, Box::new(result_ty.clone()))
+            };
+            out.insert(v.ctor.name.clone(), Scheme::new(vars.clone(), ty));
+        }
+    }
+    Ok(out)
+}
+
 fn fmt_param(p: &Ty, names: &mut HashMap<u32, usize>) -> String {
     match p {
         Ty::Fun(_, _) => format!("({})", fmt_ty(p, names)),
@@ -722,6 +1066,14 @@ fn fmt_ty(t: &Ty, names: &mut HashMap<u32, usize>) -> String {
         Ty::Str => "Str".to_string(),
         Ty::Unit => "()".to_string(),
         Ty::List(x) => format!("[{}]", fmt_ty(x, names)),
+        Ty::Adt(name, args) => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                let rendered: Vec<String> = args.iter().map(|a| fmt_ty(a, names)).collect();
+                format!("{name}({})", rendered.join(", "))
+            }
+        }
         Ty::Var(id) => {
             let next = names.len();
             let idx = *names.entry(*id).or_insert(next);

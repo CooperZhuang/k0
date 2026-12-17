@@ -1,1 +1,7 @@
+use "std/list";
+isSpace(c)=c==" "||c=="\n"||c=="\t"||c=="\r";
+trimStart(s)=join(dropWhile(isSpace,chars(s)),"");
+trimEnd(s)=join(reverse(dropWhile(isSpace,reverse(chars(s)))),"");
+trim(s)=trimEnd(trimStart(s));
+lines(s)=split(s,"\n");
 words(s)=filter(\w.slen(w)>0,split(s," "));

@@ -6,8 +6,9 @@
 use std::io::{Read, Write};
 use std::rc::Rc;
 
+use crate::adt::{CTOR_ERR, CTOR_NONE, CTOR_OK, CTOR_SOME};
 use crate::builtins::Builtin;
-use crate::bytecode::{Constant, FnProto, MAX_ARGC, MAX_LIST_LEN, Module, Op};
+use crate::bytecode::{Constant, CtorMeta, FnProto, MAX_ARGC, MAX_LIST_LEN, Module, Op};
 use crate::diag::{Diag, Span};
 use crate::format::quote_str;
 
@@ -15,6 +16,12 @@ pub const HOST_DEPTH_LIMIT: usize = 128;
 pub const MAX_TRACE: usize = 32;
 pub const DEFAULT_MAX_STEPS: u64 = 100_000_000;
 pub const DEFAULT_MAX_DEPTH: usize = 10_000;
+
+fn adt_value(ctor: u32, fields: Vec<Value>) -> Value {
+    Value {
+        kind: ValueKind::Adt(Rc::new(AdtValue { ctor, fields })),
+    }
+}
 
 #[derive(Clone)]
 pub struct Value {
@@ -28,8 +35,16 @@ pub enum ValueKind {
     Bool(bool),
     Str(Rc<String>),
     List(Rc<Vec<Value>>),
+    Adt(Rc<AdtValue>),
+    Ctor(u32),
     Closure(Rc<Closure>),
     Builtin(Builtin),
+}
+
+#[derive(Clone)]
+pub struct AdtValue {
+    pub ctor: u32,
+    pub fields: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -74,6 +89,8 @@ impl std::fmt::Debug for Value {
             ValueKind::Bool(b) => write!(f, "{b}"),
             ValueKind::Str(s) => write!(f, "{:?}", s),
             ValueKind::List(xs) => write!(f, "{xs:?}"),
+            ValueKind::Adt(a) => write!(f, "<adt {}>", a.ctor),
+            ValueKind::Ctor(id) => write!(f, "<ctor {id}>"),
             ValueKind::Closure(_) => write!(f, "<fn>"),
             ValueKind::Builtin(b) => write!(f, "<builtin {}>", b.name()),
         }
@@ -114,8 +131,8 @@ pub fn run(module: &Module, opts: RunOptions) -> Result<Value, Diag> {
     vm.run_frames(&mut stack, &mut frames)
 }
 
-/// Render a value in K0 literal-ish form. Fails for function values.
-pub fn show_value(v: &Value) -> Result<String, ()> {
+/// Render a value in K0 literal-ish form. Fails for function-like values.
+pub fn show_value(v: &Value, ctors: &[CtorMeta]) -> Result<String, ()> {
     match &v.kind {
         ValueKind::Unit => Ok("()".to_string()),
         ValueKind::Int(n) => Ok(n.to_string()),
@@ -124,11 +141,26 @@ pub fn show_value(v: &Value) -> Result<String, ()> {
         ValueKind::List(xs) => {
             let mut parts = Vec::with_capacity(xs.len());
             for x in xs.iter() {
-                parts.push(show_value(x)?);
+                parts.push(show_value(x, ctors)?);
             }
             Ok(format!("[{}]", parts.join(", ")))
         }
-        ValueKind::Closure(_) | ValueKind::Builtin(_) => Err(()),
+        ValueKind::Adt(a) => {
+            let name = ctors
+                .get(a.ctor as usize)
+                .map(|c| c.name.as_str())
+                .ok_or(())?;
+            if a.fields.is_empty() {
+                Ok(name.to_string())
+            } else {
+                let mut parts = Vec::with_capacity(a.fields.len());
+                for x in &a.fields {
+                    parts.push(show_value(x, ctors)?);
+                }
+                Ok(format!("{name}({})", parts.join(", ")))
+            }
+        }
+        ValueKind::Closure(_) | ValueKind::Builtin(_) | ValueKind::Ctor(_) => Err(()),
     }
 }
 
@@ -139,7 +171,8 @@ fn value_type_name(v: &Value) -> &'static str {
         ValueKind::Bool(_) => "Bool",
         ValueKind::Str(_) => "Str",
         ValueKind::List(_) => "List",
-        ValueKind::Closure(_) | ValueKind::Builtin(_) => "function",
+        ValueKind::Adt(_) => "ADT",
+        ValueKind::Closure(_) | ValueKind::Builtin(_) | ValueKind::Ctor(_) => "function",
     }
 }
 
@@ -226,10 +259,23 @@ fn values_equal(a: &Value, b: &Value, loc: Span) -> Result<bool, Diag> {
             }
             Ok(true)
         }
+        (ValueKind::Adt(x), ValueKind::Adt(y)) => {
+            if x.ctor != y.ctor || x.fields.len() != y.fields.len() {
+                return Ok(false);
+            }
+            for (a, b) in x.fields.iter().zip(y.fields.iter()) {
+                if !values_equal(a, b, loc)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
         (ValueKind::Closure(_), _)
         | (ValueKind::Builtin(_), _)
+        | (ValueKind::Ctor(_), _)
         | (_, ValueKind::Closure(_))
-        | (_, ValueKind::Builtin(_)) => Err(Diag::new(
+        | (_, ValueKind::Builtin(_))
+        | (_, ValueKind::Ctor(_)) => Err(Diag::new(
             "E0407",
             "function values cannot be compared with `==` or `!=`",
             loc,
@@ -451,6 +497,24 @@ impl<'m> Vm<'m> {
                             },
                             None => return Err(malformed("unknown builtin constant", loc)),
                         },
+                        Constant::Ctor(id) => {
+                            let arity = match self.module.ctors.get(*id as usize) {
+                                Some(c) => c.arity,
+                                None => return Err(malformed("unknown constructor constant", loc)),
+                            };
+                            if arity == 0 {
+                                Value {
+                                    kind: ValueKind::Adt(Rc::new(AdtValue {
+                                        ctor: *id,
+                                        fields: Vec::new(),
+                                    })),
+                                }
+                            } else {
+                                Value {
+                                    kind: ValueKind::Ctor(*id),
+                                }
+                            }
+                        }
                     };
                     stack.push(v);
                 }
@@ -605,6 +669,22 @@ impl<'m> Vm<'m> {
                             );
                             frames.push(old);
                         }
+                        ValueKind::Ctor(tag) => {
+                            let arity = match self.module.ctors.get(tag as usize) {
+                                Some(c) => c.arity as usize,
+                                None => return Err(malformed("unknown constructor", loc)),
+                            };
+                            if argc != arity {
+                                return Err(malformed(
+                                    format!("constructor expects {arity} argument(s), got {argc}"),
+                                    loc,
+                                ));
+                            }
+                            let fields = stack.split_off(callee_pos);
+                            stack.push(Value {
+                                kind: ValueKind::Adt(Rc::new(AdtValue { ctor: tag, fields })),
+                            });
+                        }
                         ValueKind::Builtin(b) => {
                             let args = stack.split_off(callee_pos);
                             let r = self.call_builtin(b, args, loc)?;
@@ -667,6 +747,31 @@ impl<'m> Vm<'m> {
                                 nlocals,
                             };
                         }
+                        ValueKind::Ctor(tag) => {
+                            let arity = match self.module.ctors.get(tag as usize) {
+                                Some(c) => c.arity as usize,
+                                None => return Err(malformed("unknown constructor", loc)),
+                            };
+                            if argc != arity {
+                                return Err(malformed(
+                                    format!("constructor expects {arity} argument(s), got {argc}"),
+                                    loc,
+                                ));
+                            }
+                            let fields = stack.split_off(callee_pos);
+                            let r = Value {
+                                kind: ValueKind::Adt(Rc::new(AdtValue { ctor: tag, fields })),
+                            };
+                            let base = cur.base;
+                            stack.truncate(base);
+                            match frames.pop() {
+                                Some(caller) => {
+                                    *cur = caller;
+                                    stack.push(r);
+                                }
+                                None => return Ok(r),
+                            }
+                        }
                         ValueKind::Builtin(b) => {
                             let args = stack.split_off(callee_pos);
                             let r = self.call_builtin(b, args, loc)?;
@@ -719,6 +824,26 @@ impl<'m> Vm<'m> {
                         }
                         None => return Ok(result),
                     }
+                }
+                Op::TestCtor(id) => {
+                    let v = pop(stack, loc, "TestCtor")?;
+                    match &v.kind {
+                        ValueKind::Adt(a) => stack.push(Value::bool(a.ctor == id)),
+                        _ => return Err(malformed("TestCtor expected an ADT value", loc)),
+                    }
+                }
+                Op::GetField(i) => {
+                    let v = pop(stack, loc, "GetField")?;
+                    match &v.kind {
+                        ValueKind::Adt(a) => match a.fields.get(i as usize) {
+                            Some(field) => stack.push(field.clone()),
+                            None => return Err(malformed("field index out of range", loc)),
+                        },
+                        _ => return Err(malformed("GetField expected an ADT value", loc)),
+                    }
+                }
+                Op::MatchFail => {
+                    return Err(Diag::new("E0414", "no pattern arm matched the value", loc));
                 }
                 Op::Pop => {
                     pop(stack, loc, "Pop")?;
@@ -790,7 +915,7 @@ impl<'m> Vm<'m> {
                 let v = next("value")?;
                 let text = match &v.kind {
                     ValueKind::Str(s) => s.as_str().to_string(),
-                    _ => match show_value(&v) {
+                    _ => match show_value(&v, &self.module.ctors) {
                         Ok(s) => s,
                         Err(()) => {
                             return Err(Diag::new("E0408", "cannot print a function value", loc));
@@ -814,7 +939,7 @@ impl<'m> Vm<'m> {
             }
             Builtin::Show => {
                 let v = next("value")?;
-                match show_value(&v) {
+                match show_value(&v, &self.module.ctors) {
                     Ok(s) => Value::str(s),
                     Err(()) => {
                         return Err(Diag::new(
@@ -1086,6 +1211,88 @@ impl<'m> Vm<'m> {
                 let msg = want_str(next("message")?, "error", loc)?;
                 return Err(Diag::new("E0412", format!("error: {msg}"), loc));
             }
+            Builtin::TryToInt => {
+                let s = want_str(next("string")?, "tryToInt", loc)?;
+                match s.parse::<i64>() {
+                    Ok(n) => adt_value(CTOR_OK, vec![Value::int(n)]),
+                    Err(_) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot parse integer from {}",
+                            quote_str(&s)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::TryReadFile => {
+                let path = want_str(next("path")?, "tryReadFile", loc)?;
+                match std::fs::read_to_string(path.as_str()) {
+                    Ok(s) => adt_value(CTOR_OK, vec![Value::str(s)]),
+                    Err(e) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot read file {}: {e}",
+                            quote_str(&path)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::TryWriteFile => {
+                let path = want_str(next("path")?, "tryWriteFile", loc)?;
+                let content = want_str(next("content")?, "tryWriteFile", loc)?;
+                match std::fs::write(path.as_str(), content.as_bytes()) {
+                    Ok(()) => adt_value(CTOR_OK, vec![Value::unit()]),
+                    Err(e) => adt_value(
+                        CTOR_ERR,
+                        vec![Value::str(format!(
+                            "cannot write file {}: {e}",
+                            quote_str(&path)
+                        ))],
+                    ),
+                }
+            }
+            Builtin::Get => {
+                let xs = want_list(next("list")?, "get", loc)?;
+                let i = want_int(next("index")?, "get", loc)?;
+                if i >= 0 && (i as usize) < xs.len() {
+                    adt_value(CTOR_SOME, vec![xs[i as usize].clone()])
+                } else {
+                    adt_value(CTOR_NONE, vec![])
+                }
+            }
+            Builtin::Eprint => {
+                let v = next("value")?;
+                let text = match &v.kind {
+                    ValueKind::Str(s) => s.as_str().to_string(),
+                    _ => match show_value(&v, &self.module.ctors) {
+                        Ok(s) => s,
+                        Err(()) => {
+                            return Err(Diag::new("E0408", "cannot print a function value", loc));
+                        }
+                    },
+                };
+                let stderr = std::io::stderr();
+                let mut lock = stderr.lock();
+                let written = lock
+                    .write_all(text.as_bytes())
+                    .and_then(|_| lock.write_all(b"\n"));
+                if let Err(e) = written {
+                    return Err(Diag::new(
+                        "E0411",
+                        format!("I/O error while writing to stderr: {e}"),
+                        loc,
+                    ));
+                }
+                let _ = lock.flush();
+                Value::unit()
+            }
+            Builtin::GetEnv => {
+                let name = want_str(next("name")?, "getEnv", loc)?;
+                match std::env::var(name.as_str()) {
+                    Ok(v) => adt_value(CTOR_SOME, vec![Value::str(v)]),
+                    Err(_) => adt_value(CTOR_NONE, vec![]),
+                }
+            }
         };
         Ok(result)
     }
@@ -1122,6 +1329,22 @@ impl<'m> Vm<'m> {
                     nlocals,
                 }];
                 self.run_frames(&mut stack, &mut frames)
+            }
+            ValueKind::Ctor(tag) => {
+                let arity = match self.module.ctors.get(tag as usize) {
+                    Some(c) => c.arity as usize,
+                    None => return Err(malformed("unknown constructor", loc)),
+                };
+                if N != arity {
+                    return Err(malformed(
+                        format!("constructor expects {arity} argument(s), got {N}"),
+                        loc,
+                    ));
+                }
+                let fields: Vec<Value> = args.into_iter().collect();
+                Ok(Value {
+                    kind: ValueKind::Adt(Rc::new(AdtValue { ctor: tag, fields })),
+                })
             }
             ValueKind::Builtin(b) => self.call_builtin(b, Vec::from(args), loc),
             other => Err(malformed(

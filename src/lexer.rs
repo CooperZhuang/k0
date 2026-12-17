@@ -11,10 +11,14 @@ pub enum Tok {
     False,
     Let,
     Use,
+    Type,
+    Match,
     LParen,
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Comma,
     Dot,
     Backslash,
@@ -37,6 +41,8 @@ pub enum Tok {
     OrOr,
     Bang,
     PlusPlus,
+    FatArrow,
+    Pipe,
     Eof,
 }
 
@@ -50,10 +56,14 @@ impl Tok {
             Tok::False => "keyword `false`".to_string(),
             Tok::Let => "keyword `let`".to_string(),
             Tok::Use => "keyword `use`".to_string(),
+            Tok::Type => "keyword `type`".to_string(),
+            Tok::Match => "keyword `match`".to_string(),
             Tok::LParen => "`(`".to_string(),
             Tok::RParen => "`)`".to_string(),
             Tok::LBracket => "`[`".to_string(),
             Tok::RBracket => "`]`".to_string(),
+            Tok::LBrace => "`{`".to_string(),
+            Tok::RBrace => "`}`".to_string(),
             Tok::Comma => "`,`".to_string(),
             Tok::Dot => "`.`".to_string(),
             Tok::Backslash => "`\\`".to_string(),
@@ -76,6 +86,8 @@ impl Tok {
             Tok::OrOr => "`||`".to_string(),
             Tok::Bang => "`!`".to_string(),
             Tok::PlusPlus => "`++`".to_string(),
+            Tok::FatArrow => "`=>`".to_string(),
+            Tok::Pipe => "`|`".to_string(),
             Tok::Eof => "end of input".to_string(),
         }
     }
@@ -119,6 +131,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                 "false" => Tok::False,
                 "let" => Tok::Let,
                 "use" => Tok::Use,
+                "type" => Tok::Type,
+                "match" => Tok::Match,
                 _ => Tok::Ident(word.to_string()),
             };
             out.push(Token {
@@ -287,6 +301,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                 (b'&', b'&') => Some(Tok::AndAnd),
                 (b'|', b'|') => Some(Tok::OrOr),
                 (b'+', b'+') => Some(Tok::PlusPlus),
+                (b'=', b'>') => Some(Tok::FatArrow),
                 _ => None,
             }
         } else {
@@ -305,6 +320,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             b')' => Some(Tok::RParen),
             b'[' => Some(Tok::LBracket),
             b']' => Some(Tok::RBracket),
+            b'{' => Some(Tok::LBrace),
+            b'}' => Some(Tok::RBrace),
+            b'|' => Some(Tok::Pipe),
             b',' => Some(Tok::Comma),
             b'.' => Some(Tok::Dot),
             b'\\' => Some(Tok::Backslash),
@@ -333,7 +351,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
         let ch = src[i..].chars().next().unwrap();
         let hint = match ch {
             '&' => " (use `&&`)",
-            '|' => " (use `||`)",
             _ => "",
         };
         return Err(Diag::new(

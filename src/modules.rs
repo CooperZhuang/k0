@@ -11,7 +11,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Expr, ExprKind, Item, Param, Program};
+use crate::ast::{
+    Expr, ExprKind, Item, MatchArm, Param, Pattern, PatternKind, Program, TypeDecl, TypeExpr,
+    TypeExprKind, VariantDecl,
+};
 use crate::diag::{Diag, Source, Span};
 use crate::parser;
 
@@ -20,6 +23,7 @@ pub const MAX_IMPORT_DEPTH: usize = 64;
 const STDLIB: &[(&str, &str)] = &[
     ("std/list", include_str!("../stdlib/list.k0")),
     ("std/str", include_str!("../stdlib/str.k0")),
+    ("std/test", include_str!("../stdlib/test.k0")),
 ];
 
 pub struct Loaded {
@@ -285,7 +289,61 @@ fn shift_expr(e: &mut Expr, base: usize) {
             shift_expr(lhs, base);
             shift_expr(rhs, base);
         }
+        ExprKind::Match { scrutinee, arms } => {
+            shift_expr(scrutinee, base);
+            for arm in arms {
+                shift_pattern(&mut arm.pattern, base);
+                shift_expr(&mut arm.body, base);
+            }
+        }
     }
+}
+
+fn shift_pattern(p: &mut Pattern, base: usize) {
+    shift_span(&mut p.span, base);
+    if let PatternKind::Ctor { args, .. } = &mut p.kind {
+        for a in args {
+            shift_pattern(a, base);
+        }
+    }
+}
+
+fn shift_type_expr(t: &mut TypeExpr, base: usize) {
+    shift_span(&mut t.span, base);
+    match &mut t.kind {
+        TypeExprKind::Named(_, args) => {
+            for a in args {
+                shift_type_expr(a, base);
+            }
+        }
+        TypeExprKind::List(inner) => shift_type_expr(inner, base),
+        TypeExprKind::Unit => {}
+    }
+}
+
+fn shift_type_decl(td: &mut TypeDecl, base: usize) {
+    shift_span(&mut td.name_span, base);
+    shift_span(&mut td.span, base);
+    for p in &mut td.params {
+        shift_span(&mut p.span, base);
+    }
+    for v in &mut td.variants {
+        shift_variant(v, base);
+    }
+}
+
+fn shift_variant(v: &mut VariantDecl, base: usize) {
+    shift_span(&mut v.name_span, base);
+    shift_span(&mut v.span, base);
+    for f in &mut v.fields {
+        shift_type_expr(f, base);
+    }
+}
+
+#[allow(dead_code)]
+fn _shift_arm(arm: &mut MatchArm, base: usize) {
+    shift_pattern(&mut arm.pattern, base);
+    shift_expr(&mut arm.body, base);
 }
 
 fn shift_program(program: &mut Program, base: usize) {
@@ -299,6 +357,7 @@ fn shift_program(program: &mut Program, base: usize) {
             }
             Item::Expr(e) => shift_expr(e, base),
             Item::Use { span, .. } => shift_span(span, base),
+            Item::Type(td) => shift_type_decl(td, base),
         }
     }
 }

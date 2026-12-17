@@ -3,7 +3,7 @@
 use crate::builtins::Builtin;
 use crate::diag::{Diag, Source, Span};
 
-pub const BYTECODE_VERSION: u32 = 2;
+pub const BYTECODE_VERSION: u32 = 3;
 pub const MAGIC: &[u8; 4] = b"K0BC";
 pub const MAX_LIST_LEN: usize = 1_000_000;
 pub const MAX_ARGC: u32 = 1024;
@@ -40,6 +40,9 @@ pub enum Op {
     Not,
     MakeList(u32),
     SetLocal(u32),
+    TestCtor(u32),
+    GetField(u32),
+    MatchFail,
 }
 
 impl Op {
@@ -73,6 +76,9 @@ impl Op {
             Op::Not => 25,
             Op::MakeList(_) => 26,
             Op::SetLocal(_) => 27,
+            Op::TestCtor(_) => 28,
+            Op::GetField(_) => 29,
+            Op::MatchFail => 30,
         }
     }
 
@@ -89,7 +95,9 @@ impl Op {
             | Op::Jump(x)
             | Op::JumpIfFalse(x)
             | Op::MakeList(x)
-            | Op::SetLocal(x) => Some(*x),
+            | Op::SetLocal(x)
+            | Op::TestCtor(x)
+            | Op::GetField(x) => Some(*x),
             _ => None,
         }
     }
@@ -110,10 +118,15 @@ impl Op {
                 9 => Op::JumpIfFalse(x),
                 26 => Op::MakeList(x),
                 27 => Op::SetLocal(x),
+                28 => Op::TestCtor(x),
+                29 => Op::GetField(x),
                 _ => return None,
             })
         }
-        if matches!(tag, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27) {
+        if matches!(
+            tag,
+            0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27 | 28 | 29
+        ) {
             return need(tag, operand);
         }
         if operand.is_some() {
@@ -136,6 +149,7 @@ impl Op {
             23 => Op::Concat,
             24 => Op::Neg,
             25 => Op::Not,
+            30 => Op::MatchFail,
             _ => return None,
         })
     }
@@ -170,6 +184,9 @@ impl Op {
             Op::Not => "Not",
             Op::MakeList(_) => "MakeList",
             Op::SetLocal(_) => "SetLocal",
+            Op::TestCtor(_) => "TestCtor",
+            Op::GetField(_) => "GetField",
+            Op::MatchFail => "MatchFail",
         }
     }
 }
@@ -181,6 +198,7 @@ pub enum Constant {
     Bool(bool),
     Str(String),
     Builtin(u8),
+    Ctor(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +211,12 @@ pub struct FnProto {
     pub locations: Vec<Span>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtorMeta {
+    pub name: String,
+    pub arity: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
     /// All source files in load order. Spans in `locations` are global byte
@@ -200,6 +224,7 @@ pub struct Module {
     pub sources: Vec<(String, String)>,
     pub constants: Vec<Constant>,
     pub protos: Vec<FnProto>,
+    pub ctors: Vec<CtorMeta>,
     pub globals: Vec<String>,
 }
 
@@ -246,6 +271,10 @@ impl Module {
                     out.push(4);
                     out.push(*id);
                 }
+                Constant::Ctor(id) => {
+                    out.push(5);
+                    put_u32(&mut out, *id);
+                }
             }
         }
         put_u32(&mut out, self.protos.len() as u32);
@@ -266,6 +295,11 @@ impl Module {
                 put_u32(&mut out, sp.start as u32);
                 put_u32(&mut out, sp.end as u32);
             }
+        }
+        put_u32(&mut out, self.ctors.len() as u32);
+        for c in &self.ctors {
+            put_bytes(&mut out, c.name.as_bytes());
+            put_u32(&mut out, c.arity);
         }
         put_u32(&mut out, self.globals.len() as u32);
         for g in &self.globals {
@@ -320,6 +354,7 @@ impl Module {
                 },
                 3 => Constant::Str(rd.string()?),
                 4 => Constant::Builtin(rd.u8()?),
+                5 => Constant::Ctor(rd.u32()?),
                 t => {
                     return Err(rd.err(format!("unknown constant tag {t}")));
                 }
@@ -337,7 +372,10 @@ impl Module {
             let mut code = Vec::new();
             for _ in 0..ncode {
                 let tag = rd.u8()?;
-                let has_operand = matches!(tag, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27);
+                let has_operand = matches!(
+                    tag,
+                    0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 26 | 27 | 28 | 29
+                );
                 let operand = if has_operand { Some(rd.u32()?) } else { None };
                 match Op::from_parts(tag, operand) {
                     Some(op) => code.push(op),
@@ -369,6 +407,13 @@ impl Module {
                 locations,
             });
         }
+        let nctors = rd.u32()?;
+        let mut ctors = Vec::new();
+        for _ in 0..nctors {
+            let name = rd.string()?;
+            let arity = rd.u32()?;
+            ctors.push(CtorMeta { name, arity });
+        }
         let nglobals = rd.u32()?;
         let mut globals = Vec::new();
         for _ in 0..nglobals {
@@ -384,6 +429,7 @@ impl Module {
             sources,
             constants,
             protos,
+            ctors,
             globals,
         };
         validate(&module)?;
@@ -457,6 +503,11 @@ pub fn validate(m: &Module) -> Result<(), Diag> {
             && Builtin::from_id(*id).is_none()
         {
             return bad(format!("constant {i} names unknown builtin {id}"));
+        }
+        if let Constant::Ctor(id) = c
+            && *id as usize >= m.ctors.len()
+        {
+            return bad(format!("constant {i} names unknown constructor {id}"));
         }
         if let Constant::Str(s) = c
             && s.len() > 64 * 1024 * 1024
@@ -546,6 +597,14 @@ pub fn validate(m: &Module) -> Result<(), Diag> {
                 Op::MakeList(x) if x as usize > MAX_LIST_LEN => {
                     fail("list literal has too many elements")?;
                 }
+                Op::TestCtor(x) => {
+                    if x as usize >= m.ctors.len() {
+                        fail("constructor id out of range")?;
+                    }
+                }
+                Op::GetField(x) if x > MAX_ARGC => {
+                    fail("field index out of range")?;
+                }
                 _ => {}
             }
         }
@@ -563,6 +622,7 @@ fn const_text(c: &Constant) -> String {
             Some(b) => format!("<builtin {}>", b.name()),
             None => format!("<unknown builtin {id}>"),
         },
+        Constant::Ctor(id) => format!("<ctor {id}>"),
     }
 }
 
@@ -574,6 +634,10 @@ pub fn disassemble(m: &Module) -> String {
         out.push_str(&format!("  {i}: {}\n", const_text(c)));
     }
     out.push_str(&format!("globals: {}\n", m.globals.join(", ")));
+    out.push_str("ctors:\n");
+    for (i, c) in m.ctors.iter().enumerate() {
+        out.push_str(&format!("  {i}: {} /{}\n", c.name, c.arity));
+    }
     for (pi, p) in m.protos.iter().enumerate() {
         out.push_str(&format!(
             "proto {pi} {} arity={} locals={} captures={}\n",
@@ -629,7 +693,7 @@ mod tests {
 
     fn run_module(m: &Module) -> Result<String, Diag> {
         let v = vm::run(m, RunOptions::default())?;
-        Ok(show_value(&v).unwrap_or_else(|_| "<fn>".to_string()))
+        Ok(show_value(&v, &m.ctors).unwrap_or_else(|_| "<fn>".to_string()))
     }
 
     #[test]

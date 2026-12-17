@@ -1,3 +1,4 @@
+mod adt;
 mod ast;
 mod builtins;
 mod bytecode;
@@ -70,6 +71,7 @@ fn dispatch(args: &[String]) -> i32 {
         "eval" => cmd_run(rest, true),
         "check" => cmd_check(rest),
         "types" => cmd_types(rest),
+        "test" => cmd_test(rest),
         "fmt" | "format" => cmd_fmt(rest),
         "compile" | "build" => cmd_compile(rest),
         "dis" | "disasm" => cmd_dis(rest),
@@ -99,6 +101,7 @@ k0 run [--json] [--max-steps N] [--max-depth N] <FILE.k0|FILE.k0c> [-- ARGS...]\
 k0 eval [--json] [--max-steps N] [--max-depth N] <SOURCE> [-- ARGS...]\n  \
 k0 check [--json] <FILE.k0>\n  \
 k0 types <FILE.k0>\n  \
+k0 test <FILE_OR_DIR>...\n  \
 k0 fmt [-w] <FILE.k0>\n  \
 k0 compile [-o OUT.k0c] <FILE.k0>\n  \
 k0 dis <FILE.k0|FILE.k0c>\n  \
@@ -111,6 +114,7 @@ NOTES\n  \
 · --json prints machine-readable diagnostics on stdout; normal errors go to stderr.\n  \
 · Use `k0 spec` for the complete language reference, `k0 explain` for error codes.\n  \
 · Program arguments belong after `--`; stdin is read with readAll().\n  \
+· `k0 test` runs .k0 files (directories are searched recursively); files should end in a Unit result.\n  \
 · Source is UTF-8; .k0c files are compiled bytecode and run without recompiling.\n",
         spec::VERSION
     )
@@ -307,7 +311,7 @@ fn cmd_run(rest: &[String], eval: bool) -> i32 {
     match vm::run(&module, opts) {
         Ok(v) => {
             if !matches!(v.kind, ValueKind::Unit) {
-                let text = vm::show_value(&v).unwrap_or_else(|_| "<fn>".to_string());
+                let text = vm::show_value(&v, &module.ctors).unwrap_or_else(|_| "<fn>".to_string());
                 if let Err(e) = write_stdout_line(&text) {
                     return report_error(
                         &diag::Diag::new(
@@ -410,6 +414,96 @@ fn cmd_types(rest: &[String]) -> i32 {
         }
         Err(d) => report_error(&d, Some(&src), false, 2),
     }
+}
+
+fn collect_test_files(path: &std::path::Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let meta = std::fs::metadata(path)?;
+    if meta.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        for e in entries {
+            collect_test_files(&e, out)?;
+        }
+    } else if path.extension().and_then(|s| s.to_str()) == Some("k0") {
+        out.push(path.to_path_buf());
+    }
+    Ok(())
+}
+
+fn cmd_test(rest: &[String]) -> i32 {
+    if has_help(rest) {
+        print!("{}", help_text());
+        return 0;
+    }
+    if rest.is_empty() {
+        return usage_error("test: expected at least one FILE or directory");
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    for a in rest {
+        if a.starts_with('-') && a != "-" {
+            return usage_error(&format!("test: unknown option `{a}`"));
+        }
+        let p = std::path::Path::new(a);
+        if !p.exists() {
+            return usage_error(&format!("test: `{a}` does not exist"));
+        }
+        if let Err(e) = collect_test_files(p, &mut files) {
+            return usage_error(&format!("test: cannot inspect `{a}`: {e}"));
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        eprintln!("k0 test: no .k0 files found");
+        return 2;
+    }
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for path in &files {
+        let display = path.to_string_lossy().to_string();
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                println!("FAIL {display}");
+                eprintln!("k0: cannot read `{display}`: {e}");
+                failed += 1;
+                continue;
+            }
+        };
+        let loaded = match modules::load(&display, &text) {
+            Ok(l) => l,
+            Err(e) => {
+                println!("FAIL {display}");
+                eprint!("{}", render_diag(&e.diag, Some(&e.source)));
+                failed += 1;
+                continue;
+            }
+        };
+        let module = match compile_loaded(&loaded) {
+            Ok(m) => m,
+            Err(d) => {
+                println!("FAIL {display}");
+                eprint!("{}", render_diag(&d, Some(&loaded.source)));
+                failed += 1;
+                continue;
+            }
+        };
+        match vm::run(&module, RunOptions::default()) {
+            Ok(_) => {
+                println!("ok   {display}");
+                passed += 1;
+            }
+            Err(d) => {
+                println!("FAIL {display}");
+                eprint!("{}", render_diag(&d, Some(&loaded.source)));
+                failed += 1;
+            }
+        }
+    }
+    println!("{passed} passed, {failed} failed");
+    if failed > 0 { 1 } else { 0 }
 }
 
 fn cmd_fmt(rest: &[String]) -> i32 {

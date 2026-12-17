@@ -57,6 +57,9 @@ pub fn format_program(p: &Program) -> String {
                 let quoted = quote_str(path);
                 pr.tok(&quoted);
             }
+            Item::Type(td) => {
+                pr.type_decl(td);
+            }
         }
     }
     pr.out
@@ -243,6 +246,101 @@ impl Printer {
                 self.binary_operand(lhs, *op, false);
                 self.tok(op.symbol());
                 self.binary_operand(rhs, *op, true);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.tok("match");
+                self.expr(scrutinee);
+                self.tok("{");
+                for (i, arm) in arms.iter().enumerate() {
+                    if i > 0 {
+                        self.tok(";");
+                    }
+                    self.pattern(&arm.pattern);
+                    self.tok("=>");
+                    self.expr(&arm.body);
+                }
+                self.tok("}");
+            }
+        }
+    }
+
+    fn pattern(&mut self, pat: &Pattern) {
+        match &pat.kind {
+            PatternKind::Wildcard => self.tok("_"),
+            PatternKind::Name(name) => self.tok(name),
+            PatternKind::Int(n) => self.tok(&n.to_string()),
+            PatternKind::Bool(b) => self.tok(if *b { "true" } else { "false" }),
+            PatternKind::Str(s) => {
+                let q = quote_str(s);
+                self.tok(&q);
+            }
+            PatternKind::Unit => self.tok("()"),
+            PatternKind::Ctor { name, args } => {
+                self.tok(name);
+                self.tok("(");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.tok(",");
+                    }
+                    self.pattern(a);
+                }
+                self.tok(")");
+            }
+        }
+    }
+
+    fn type_expr(&mut self, t: &TypeExpr) {
+        match &t.kind {
+            TypeExprKind::Named(name, args) => {
+                self.tok(name);
+                if !args.is_empty() {
+                    self.tok("(");
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            self.tok(",");
+                        }
+                        self.type_expr(a);
+                    }
+                    self.tok(")");
+                }
+            }
+            TypeExprKind::List(inner) => {
+                self.tok("[");
+                self.type_expr(inner);
+                self.tok("]");
+            }
+            TypeExprKind::Unit => self.tok("()"),
+        }
+    }
+
+    fn type_decl(&mut self, td: &TypeDecl) {
+        self.tok("type");
+        self.tok(&td.name);
+        if !td.params.is_empty() {
+            self.tok("(");
+            for (i, p) in td.params.iter().enumerate() {
+                if i > 0 {
+                    self.tok(",");
+                }
+                self.tok(&p.name);
+            }
+            self.tok(")");
+        }
+        self.tok("=");
+        for (i, v) in td.variants.iter().enumerate() {
+            if i > 0 {
+                self.tok("|");
+            }
+            self.tok(&v.name);
+            if !v.fields.is_empty() {
+                self.tok("(");
+                for (j, f) in v.fields.iter().enumerate() {
+                    if j > 0 {
+                        self.tok(",");
+                    }
+                    self.type_expr(f);
+                }
+                self.tok(")");
             }
         }
     }

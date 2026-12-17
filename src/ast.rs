@@ -60,6 +60,59 @@ pub struct Expr {
 }
 
 #[derive(Clone, Debug)]
+pub struct TypeExpr {
+    pub kind: TypeExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeExprKind {
+    Named(String, Vec<TypeExpr>),
+    List(Box<TypeExpr>),
+    Unit,
+}
+
+#[derive(Clone, Debug)]
+pub struct VariantDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    Wildcard,
+    Name(String),
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    Unit,
+    Ctor { name: String, args: Vec<Pattern> },
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+}
+
+#[derive(Clone, Debug)]
 pub enum ExprKind {
     Int(i64),
     Bool(bool),
@@ -96,6 +149,10 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +168,7 @@ pub enum Item {
         path: String,
         span: Span,
     },
+    Type(TypeDecl),
 }
 
 #[derive(Clone, Debug)]
@@ -127,7 +185,7 @@ pub fn ast_depth_violation(program: &Program, max_depth: usize) -> Option<Span> 
         let e = match item {
             Item::Def { expr, .. } => expr,
             Item::Expr(e) => e,
-            Item::Use { .. } => continue,
+            Item::Use { .. } | Item::Type(_) => continue,
         };
         stack.push((e, 1));
     }
@@ -171,6 +229,12 @@ pub fn ast_depth_violation(program: &Program, max_depth: usize) -> Option<Span> 
             ExprKind::Binary { lhs, rhs, .. } => {
                 stack.push((lhs, nd));
                 stack.push((rhs, nd));
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                stack.push((scrutinee, nd));
+                for arm in arms {
+                    stack.push((&arm.body, nd));
+                }
             }
         }
     }

@@ -189,6 +189,9 @@ impl Parser {
                 _ => Err(self.expected("quoted module path after `use`")),
             };
         }
+        if matches!(self.tok(), Tok::Type) {
+            return self.parse_type_decl();
+        }
         // name = expr
         if matches!(self.tok(), Tok::Ident(_)) && matches!(self.tok_at(self.pos + 1), Tok::Equals) {
             let (name, name_span) = self.expect_ident("definition name")?;
@@ -392,6 +395,252 @@ impl Parser {
         Ok(expr)
     }
 
+    fn parse_type_decl(&mut self) -> Result<Item, Diag> {
+        let kw = self.bump(); // type
+        let (name, name_span) = self.expect_ident("type name after `type`")?;
+        let mut params = Vec::new();
+        if self.eat(&Tok::LParen).is_some() {
+            if matches!(self.tok(), Tok::RParen) {
+                return Err(self.expected("type parameter name after `(`"));
+            }
+            loop {
+                let (pname, pspan) = self.expect_ident("type parameter name")?;
+                params.push(Param {
+                    name: pname,
+                    span: pspan,
+                });
+                if self.eat(&Tok::Comma).is_some() {
+                    continue;
+                }
+                break;
+            }
+            self.expect(&Tok::RParen, "`)` after type parameters")?;
+        }
+        self.expect(&Tok::Equals, "`=` in type declaration")?;
+        let mut variants = Vec::new();
+        loop {
+            let (vname, vspan) = self.expect_ident("constructor name after `=` or `|`")?;
+            let mut fields = Vec::new();
+            if self.eat(&Tok::LParen).is_some() {
+                if matches!(self.tok(), Tok::RParen) {
+                    return Err(self.expected("field type inside `(`"));
+                }
+                loop {
+                    fields.push(self.parse_type_expr()?);
+                    if self.eat(&Tok::Comma).is_some() {
+                        continue;
+                    }
+                    break;
+                }
+                self.expect(&Tok::RParen, "`)` after constructor fields")?;
+            }
+            let end = self.tokens[self.pos - 1].span.end;
+            variants.push(VariantDecl {
+                name: vname,
+                name_span: vspan,
+                fields,
+                span: Span::new(vspan.start, end),
+            });
+            if self.eat(&Tok::Pipe).is_some() {
+                continue;
+            }
+            break;
+        }
+        let end = self.tokens[self.pos - 1].span.end;
+        Ok(Item::Type(TypeDecl {
+            name,
+            name_span,
+            params,
+            variants,
+            span: Span::new(kw.span.start, end),
+        }))
+    }
+
+    fn parse_type_expr(&mut self) -> Result<TypeExpr, Diag> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(Diag::new(
+                "E0301",
+                format!("program is nested too deeply (parser nesting limit {MAX_PARSE_DEPTH})"),
+                self.span(),
+            ));
+        }
+        self.depth += 1;
+        let result = self.parse_type_expr_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_type_expr_inner(&mut self) -> Result<TypeExpr, Diag> {
+        let token = self.tokens[self.pos].clone();
+        let span = token.span;
+        match token.kind {
+            Tok::LBracket => {
+                self.bump();
+                let inner = self.parse_type_expr()?;
+                let rb = self.expect(&Tok::RBracket, "`]` after list type")?;
+                Ok(TypeExpr {
+                    kind: TypeExprKind::List(Box::new(inner)),
+                    span: Span::new(span.start, rb.span.end),
+                })
+            }
+            Tok::LParen => {
+                self.bump();
+                let rp = self.expect(&Tok::RParen, "`)` of unit type `()`")?;
+                Ok(TypeExpr {
+                    kind: TypeExprKind::Unit,
+                    span: Span::new(span.start, rp.span.end),
+                })
+            }
+            Tok::Ident(name) => {
+                self.bump();
+                let mut args = Vec::new();
+                let end = if self.eat(&Tok::LParen).is_some() {
+                    if matches!(self.tok(), Tok::RParen) {
+                        return Err(self.expected("type argument inside `(`"));
+                    }
+                    loop {
+                        args.push(self.parse_type_expr()?);
+                        if self.eat(&Tok::Comma).is_some() {
+                            continue;
+                        }
+                        break;
+                    }
+                    self.expect(&Tok::RParen, "`)` after type arguments")?
+                        .span
+                        .end
+                } else {
+                    span.end
+                };
+                Ok(TypeExpr {
+                    kind: TypeExprKind::Named(name, args),
+                    span: Span::new(span.start, end),
+                })
+            }
+            _ => Err(self.expected("a type")),
+        }
+    }
+
+    fn parse_match(&mut self) -> Result<Expr, Diag> {
+        let kw = self.bump(); // match
+        let scrutinee = self.parse_expr()?;
+        self.expect(&Tok::LBrace, "`{` after match expression")?;
+        if matches!(self.tok(), Tok::RBrace) {
+            return Err(Diag::new(
+                "E0101",
+                "match needs at least one arm",
+                self.span(),
+            ));
+        }
+        let mut arms = Vec::new();
+        loop {
+            let pattern = self.parse_pattern()?;
+            self.expect(&Tok::FatArrow, "`=>` after match pattern")?;
+            let body = self.parse_expr()?;
+            arms.push(MatchArm { pattern, body });
+            if self.eat(&Tok::Semi).is_some() {
+                if matches!(self.tok(), Tok::RBrace) {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        let rb = self.expect(&Tok::RBrace, "`}` after match arms")?;
+        Ok(Expr {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            span: Span::new(kw.span.start, rb.span.end),
+        })
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pattern, Diag> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(Diag::new(
+                "E0301",
+                format!("program is nested too deeply (parser nesting limit {MAX_PARSE_DEPTH})"),
+                self.span(),
+            ));
+        }
+        self.depth += 1;
+        let result = self.parse_pattern_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_pattern_inner(&mut self) -> Result<Pattern, Diag> {
+        let token = self.tokens[self.pos].clone();
+        let span = token.span;
+        match token.kind {
+            Tok::Int(n) => {
+                self.bump();
+                Ok(Pattern {
+                    kind: PatternKind::Int(n),
+                    span,
+                })
+            }
+            Tok::Str(s) => {
+                self.bump();
+                Ok(Pattern {
+                    kind: PatternKind::Str(s),
+                    span,
+                })
+            }
+            Tok::True => {
+                self.bump();
+                Ok(Pattern {
+                    kind: PatternKind::Bool(true),
+                    span,
+                })
+            }
+            Tok::False => {
+                self.bump();
+                Ok(Pattern {
+                    kind: PatternKind::Bool(false),
+                    span,
+                })
+            }
+            Tok::LParen => {
+                self.bump();
+                let rp = self.expect(&Tok::RParen, "`)` of unit pattern `()`")?;
+                Ok(Pattern {
+                    kind: PatternKind::Unit,
+                    span: Span::new(span.start, rp.span.end),
+                })
+            }
+            Tok::Ident(name) => {
+                self.bump();
+                if self.eat(&Tok::LParen).is_some() {
+                    if matches!(self.tok(), Tok::RParen) {
+                        return Err(self.expected("pattern inside `(`"));
+                    }
+                    let mut args = Vec::new();
+                    loop {
+                        args.push(self.parse_pattern()?);
+                        if self.eat(&Tok::Comma).is_some() {
+                            continue;
+                        }
+                        break;
+                    }
+                    let rp = self.expect(&Tok::RParen, "`)` after constructor pattern")?;
+                    Ok(Pattern {
+                        kind: PatternKind::Ctor { name, args },
+                        span: Span::new(span.start, rp.span.end),
+                    })
+                } else {
+                    let kind = if name == "_" {
+                        PatternKind::Wildcard
+                    } else {
+                        PatternKind::Name(name)
+                    };
+                    Ok(Pattern { kind, span })
+                }
+            }
+            _ => Err(self.expected("a pattern")),
+        }
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, Diag> {
         let token = self.tokens[self.pos].clone();
         let span = token.span;
@@ -511,6 +760,7 @@ impl Parser {
                     span,
                 })
             }
+            Tok::Match => self.parse_match(),
             _ => Err(self.expected("an expression")),
         }
     }

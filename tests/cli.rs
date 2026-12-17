@@ -942,6 +942,27 @@ fn modules_import_files_and_embedded_std() {
         o.stdout,
         "[1, 2]\n[\"a\", \"b\", \"c\"]\ntrue\ntrue\n[2, 3]\n5\n"
     );
+    for (src, want) in [
+        (
+            "use \"std/list\";sortInts([5,1,4,1,3])",
+            "[1, 1, 3, 4, 5]\n",
+        ),
+        (
+            "use \"std/list\";sortBy(\\x,y.slen(x)<slen(y),[\"aaa\",\"a\",\"aa\"])",
+            "[\"a\", \"aa\", \"aaa\"]\n",
+        ),
+        ("use \"std/list\";sum([2,3,4])", "9\n"),
+        ("use \"std/list\";takeWhile(\\x.x<3,[1,2,3,1])", "[1, 2]\n"),
+        ("use \"std/list\";dropWhile(\\x.x<3,[1,2,3,1])", "[3, 1]\n"),
+        ("use \"std/str\";trim(\"  hi \\t\\n\")", "\"hi\"\n"),
+        ("use \"std/str\";trimStart(\"  hi \")", "\"hi \"\n"),
+        ("use \"std/str\";trimEnd(\"  hi \")", "\"  hi\"\n"),
+        ("use \"std/str\";lines(\"a\\nb\")", "[\"a\", \"b\"]\n"),
+    ] {
+        let o = k0(&["eval", src]);
+        assert_eq!(o.code, 0, "src {src:?} stderr {:?}", o.stderr);
+        assert_eq!(o.stdout, want, "src {src:?}");
+    }
 }
 
 #[test]
@@ -1036,6 +1057,232 @@ fn module_errors_and_multi_file_diagnostics() {
     let o = k0(&["check", "--json", deep.to_str().unwrap()]);
     assert_eq!(o.code, 2);
     assert_eq!(err_code(&o), "E0603");
+}
+
+#[test]
+fn adts_patterns_and_match_errors() {
+    let ok_cases: &[(&str, &str)] = &[
+        ("x=Some(3);match x{Some(v)=>v;None=>0}", "3\n"),
+        ("match Ok(5){Ok(v)=>v*2;Err(e)=>0}", "10\n"),
+        ("map(Some,[1,2,3])", "[Some(1), Some(2), Some(3)]\n"),
+        (
+            "type Tree(a)=Leaf(a)|Node(Tree(a),Tree(a));sumTree(t)=match t{Leaf(n)=>n;Node(l,r)=>sumTree(l)+sumTree(r)};sumTree(Node(Leaf(1),Node(Leaf(2),Leaf(3))))",
+            "6\n",
+        ),
+        (
+            "match Some(Some(3)){Some(Some(x))=>x;Some(None)=>0;None=>0}",
+            "3\n",
+        ),
+        (
+            "type Color=Red|Green|Blue;num(c)=match c{Red=>1;Green=>2;Blue=>3};[num(Red),num(Green)]",
+            "[1, 2]\n",
+        ),
+        (
+            "type Expr=Num(Int)|Neg(Expr);eval(e)=match e{Num(n)=>n;Neg(x)=>0-eval(x)};eval(Neg(Num(3)))",
+            "-3\n",
+        ),
+        ("f(x)=match Some(1){Some(x)=>x;None=>0};f(9)", "1\n"),
+        ("match true{true=>1;false=>0}", "1\n"),
+        ("match (){()=>7}", "7\n"),
+        ("match \"a\"{\"a\"=>1;_=>0}", "1\n"),
+        ("print(Some(1))", "Some(1)\n"),
+        ("show(None)", "\"None\"\n"),
+        ("Some(1)==Some(1)", "true\n"),
+        ("Some(1)==Some(2)", "false\n"),
+        ("match Some(2){Some(1)=>1;Some(_)=>2;None=>0}", "2\n"),
+    ];
+    for (src, want) in ok_cases {
+        let o = k0(&["eval", src]);
+        assert_eq!(o.code, 0, "src {src:?} stderr {:?}", o.stderr);
+        assert_eq!(o.stdout, *want, "src {src:?}");
+    }
+
+    // Static constructor/type errors and the conservative exhaustiveness check.
+    let err_cases: &[(&str, &str)] = &[
+        ("match Some(1){None=>0}", "E0213"),
+        ("match true{true=>1}", "E0213"),
+        ("match 3{1=>1}", "E0213"),
+        ("type T=A|A;1", "E0206"),
+        ("type T=Some(Int);1", "E0206"),
+        ("type T=A(B(a));1", "E0210"),
+        ("type T=A(Option);1", "E0211"),
+        ("type T=A(Int);type T=B;1", "E0206"),
+        ("type T=A;A=1", "E0206"),
+        (
+            "type Pair=Pair(Int,Int);match Pair(1,2){Pair(x,x)=>x}",
+            "E0207",
+        ),
+        ("match Some(1){Some(x,y)=>x;None=>0}", "E0204"),
+        ("match 1{Some(x)=>x;_=>0}", "E0202"),
+        ("f(x)=match x{foo(y)=>y;_=>0};f(1)", "E0212"),
+        ("match Some(1){Some(x)=>x+true;None=>0}", "E0202"),
+    ];
+    for (src, want) in err_cases {
+        let o = k0(&["eval", "--json", src]);
+        assert_eq!(o.code, 2, "src {src:?} stdout {:?}", o.stdout);
+        assert_eq!(err_code(&o), *want, "src {src:?}");
+    }
+    // Nested refutable patterns are not statically proven exhaustive; a miss
+    // is the runtime E0414.
+    let o = k0(&["eval", "--json", "match Some(2){Some(1)=>1;None=>0}"]);
+    assert_eq!(o.code, 1);
+    assert_eq!(err_code(&o), "E0414");
+
+    // Inferred signatures mention ADTs.
+    let t = Tmp::new();
+    let f = t.file(
+        "adt_types.k0",
+        "type Tree(a)=Leaf(a)|Node(Tree(a),Tree(a));\nsumTree(t)=match t{Leaf(n)=>n;Node(l,r)=>sumTree(l)+sumTree(r)};\nmk(x)=Some(x);\n",
+    );
+    let o = k0(&["types", &f]);
+    assert_eq!(o.code, 0, "stderr {}", o.stderr);
+    assert!(
+        o.stdout.contains("sumTree : Tree(Int) -> Int"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("mk : a -> Option(a)"), "{}", o.stdout);
+
+    // ADTs cross module boundaries (imports are flattened before type check).
+    let dir = t.dir.join("shapes");
+    fs::create_dir_all(&dir).unwrap();
+    let shape = dir.join("shape.k0");
+    fs::write(
+        &shape,
+        "type Shape=Circle(Int)|Rect(Int,Int);\narea(s)=match s{Circle(r)=>3*r*r;Rect(w,h)=>w*h};\n",
+    )
+    .unwrap();
+    let main = t.file("main.k0", "use \"shapes/shape\";\nprint(area(Rect(2,3)))\n");
+    let o = k0(&["run", &main]);
+    assert_eq!(o.code, 0, "stderr {}", o.stderr);
+    assert_eq!(o.stdout, "6\n");
+
+    // ADTs survive bytecode serialization and execution.
+    let out = t.path("adt.k0c");
+    let o = k0(&["compile", "-o", &out, &main]);
+    assert_eq!(o.code, 0, "stderr {}", o.stderr);
+    fs::remove_dir_all(&dir).unwrap();
+    let o = k0(&["run", &out]);
+    assert_eq!(o.code, 0, "stderr {}", o.stderr);
+    assert_eq!(o.stdout, "6\n");
+    let d = k0(&["dis", &out]);
+    assert_eq!(d.code, 0);
+    assert!(d.stdout.contains("TestCtor"), "{}", d.stdout);
+    assert!(d.stdout.contains("GetField"), "{}", d.stdout);
+    assert!(d.stdout.contains("ctors:"), "{}", d.stdout);
+}
+
+#[test]
+fn fallible_builtins_and_system_helpers() {
+    let cases: &[(&str, &str)] = &[
+        ("match tryToInt(\"42\"){Ok(n)=>n+1;Err(e)=>0}", "43\n"),
+        (
+            "match tryToInt(\"x\"){Ok(n)=>false;Err(e)=>slen(e)>0}",
+            "true\n",
+        ),
+        ("match get([10,20],1){Some(x)=>x;None=>0}", "20\n"),
+        ("match get([10,20],5){Some(x)=>x;None=>-1}", "-1\n"),
+        ("match get([10,20],-1){Some(x)=>x;None=>-2}", "-2\n"),
+        (
+            "match tryReadFile(\"/no/such/k0-file-xyz\"){Ok(s)=>false;Err(e)=>slen(e)>0}",
+            "true\n",
+        ),
+        (
+            "match tryWriteFile(\"/no/such/dir/k0-file-xyz\",\"x\"){Ok(u)=>false;Err(e)=>slen(e)>0}",
+            "true\n",
+        ),
+    ];
+    for (src, want) in cases {
+        let o = k0(&["eval", src]);
+        assert_eq!(o.code, 0, "src {src:?} stderr {:?}", o.stderr);
+        assert_eq!(o.stdout, *want, "src {src:?}");
+    }
+
+    let t = Tmp::new();
+    let path = t.path("fallible.txt");
+    let prog = "let p=nth(argv(),0);match tryWriteFile(p,\"héllo\"){Ok(u)=>match tryReadFile(p){Ok(s)=>s;Err(e)=>e};Err(e)=>e}";
+    let o = k0(&["eval", prog, "--", &path]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "\"héllo\"\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "héllo");
+
+    let o = k0(&["eval", "eprint(\"oops\");print(\"out\")"]);
+    assert_eq!(o.code, 0, "stderr {:?}", o.stderr);
+    assert_eq!(o.stdout, "out\n");
+    assert_eq!(o.stderr, "oops\n");
+
+    let out = Command::new(BIN)
+        .env("K0_TEST_ENV", "hello")
+        .args([
+            "eval",
+            "match getEnv(\"K0_TEST_ENV\"){Some(v)=>v;None=>\"none\"}",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "\"hello\"\n");
+    let out = Command::new(BIN)
+        .env_remove("K0_TEST_ENV_MISSING")
+        .args([
+            "eval",
+            "match getEnv(\"K0_TEST_ENV_MISSING\"){Some(v)=>v;None=>\"none\"}",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "\"none\"\n");
+}
+
+#[test]
+fn test_runner_discovers_files_and_reports_results() {
+    let t = Tmp::new();
+    let suite = t.dir.join("suite");
+    fs::create_dir_all(&suite).unwrap();
+    let good = suite.join("a_test.k0");
+    fs::write(
+        &good,
+        "use \"std/test\";\nuse \"std/list\";\nassertEq(sortInts([3,1,2]),[1,2,3],\"sort\");\nassertEq(sum([2,3,4]),9,\"sum\");\n",
+    )
+    .unwrap();
+    let fails = suite.join("b_test.k0");
+    fs::write(&fails, "use \"std/test\";\nassertEq(2+2,5,\"math\");\n").unwrap();
+    let broken = suite.join("c_bad.k0");
+    fs::write(&broken, "1+true\n").unwrap();
+    fs::write(suite.join("notes.txt"), "ignored\n").unwrap();
+
+    let suite_str = suite.to_string_lossy().to_string();
+    let o = k0(&["test", &suite_str]);
+    assert_eq!(o.code, 1, "stdout {:?} stderr {:?}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(&format!("ok   {}", good.display())),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains(&format!("FAIL {}", fails.display())),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains(&format!("FAIL {}", broken.display())),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.ends_with("1 passed, 2 failed\n"), "{}", o.stdout);
+    assert!(o.stderr.contains("assertion failed: math"), "{}", o.stderr);
+    assert!(o.stderr.contains("E0202"), "{}", o.stderr);
+    assert!(o.stderr.contains("b_test.k0:2:1"), "{}", o.stderr);
+
+    let good_str = good.to_string_lossy().to_string();
+    let o = k0(&["test", &good_str]);
+    assert_eq!(o.code, 0, "stderr {}", o.stderr);
+    assert!(o.stdout.contains("ok   "), "{}", o.stdout);
+    assert!(o.stdout.ends_with("1 passed, 0 failed\n"), "{}", o.stdout);
+    assert_eq!(o.stderr, "");
+
+    let o = k0(&["test", "/no/such/k0-suite"]);
+    assert_eq!(o.code, 2);
+    assert!(!o.stderr.is_empty());
 }
 
 #[test]
@@ -1147,7 +1394,7 @@ fn spec_is_complete_and_json_is_machine_readable() {
     let o = k0(&["spec", "--json"]);
     assert_eq!(o.code, 0, "stderr {}", o.stderr);
     let j = json_out(&o);
-    assert_eq!(j.get("version").and_then(J::str), Some("0.1.0"));
+    assert_eq!(j.get("version").and_then(J::str), Some("0.2.0"));
     let grammar = j.get("grammar").and_then(J::str).unwrap();
     assert!(grammar.contains("program  ="));
     assert!(grammar.contains("lambda   ="));
@@ -1180,7 +1427,13 @@ fn spec_is_complete_and_json_is_machine_readable() {
             "argv",
             "readFile",
             "writeFile",
-            "error"
+            "error",
+            "tryToInt",
+            "tryReadFile",
+            "tryWriteFile",
+            "get",
+            "eprint",
+            "getEnv"
         ]
     );
     for b in builtins {
@@ -1237,7 +1490,7 @@ fn explain_and_error_registry_cover_each_other() {
         .filter(|c| c.starts_with('E'))
         .collect();
     assert!(listed.contains(&"E0202"));
-    assert_eq!(listed.len(), 36);
+    assert_eq!(listed.len(), 41);
     let o = k0(&["explain", "E9999"]);
     assert_eq!(o.code, 2);
 

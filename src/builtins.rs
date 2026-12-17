@@ -28,10 +28,16 @@ pub enum Builtin {
     ReadFile,
     WriteFile,
     Error,
+    TryToInt,
+    TryReadFile,
+    TryWriteFile,
+    Get,
+    Eprint,
+    GetEnv,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 22] = [
+    pub const ALL: [Builtin; 28] = [
         Builtin::Print,
         Builtin::Show,
         Builtin::Len,
@@ -54,6 +60,12 @@ impl Builtin {
         Builtin::ReadFile,
         Builtin::WriteFile,
         Builtin::Error,
+        Builtin::TryToInt,
+        Builtin::TryReadFile,
+        Builtin::TryWriteFile,
+        Builtin::Get,
+        Builtin::Eprint,
+        Builtin::GetEnv,
     ];
 
     pub fn id(self) -> u8 {
@@ -92,6 +104,12 @@ impl Builtin {
             Builtin::ReadFile => "readFile",
             Builtin::WriteFile => "writeFile",
             Builtin::Error => "error",
+            Builtin::TryToInt => "tryToInt",
+            Builtin::TryReadFile => "tryReadFile",
+            Builtin::TryWriteFile => "tryWriteFile",
+            Builtin::Get => "get",
+            Builtin::Eprint => "eprint",
+            Builtin::GetEnv => "getEnv",
         }
     }
 
@@ -141,6 +159,39 @@ impl Builtin {
             Builtin::ReadFile => Scheme::new(vec![], fun_t(vec![Ty::Str], Ty::Str)),
             Builtin::WriteFile => Scheme::new(vec![], fun_t(vec![Ty::Str, Ty::Str], Ty::Unit)),
             Builtin::Error => Scheme::new(vec![0], fun_t(vec![Ty::Str], a.clone())),
+            Builtin::TryToInt => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![Ty::Str],
+                    Ty::Adt("Result".to_string(), vec![Ty::Int, Ty::Str]),
+                ),
+            ),
+            Builtin::TryReadFile => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![Ty::Str],
+                    Ty::Adt("Result".to_string(), vec![Ty::Str, Ty::Str]),
+                ),
+            ),
+            Builtin::TryWriteFile => Scheme::new(
+                vec![],
+                fun_t(
+                    vec![Ty::Str, Ty::Str],
+                    Ty::Adt("Result".to_string(), vec![Ty::Unit, Ty::Str]),
+                ),
+            ),
+            Builtin::Get => Scheme::new(
+                vec![0],
+                fun_t(
+                    vec![sa(), Ty::Int],
+                    Ty::Adt("Option".to_string(), vec![a.clone()]),
+                ),
+            ),
+            Builtin::Eprint => Scheme::new(vec![0], fun_t(vec![a.clone()], Ty::Unit)),
+            Builtin::GetEnv => Scheme::new(
+                vec![],
+                fun_t(vec![Ty::Str], Ty::Adt("Option".to_string(), vec![Ty::Str])),
+            ),
         }
     }
 
@@ -181,6 +232,22 @@ impl Builtin {
             Builtin::ReadFile => "Read a UTF-8 file to Str. I/O failure is a runtime error.",
             Builtin::WriteFile => "Create/truncate a file and write Str bytes. Returns ().",
             Builtin::Error => "Abort with a user runtime error carrying the message.",
+            Builtin::TryToInt => {
+                "Try to parse an i64. Returns Ok(n) or Err(message); never aborts on bad input."
+            }
+            Builtin::TryReadFile => {
+                "Read a UTF-8 file. Returns Ok(text) or Err(message) instead of aborting."
+            }
+            Builtin::TryWriteFile => {
+                "Create/truncate a file. Returns Ok(()) or Err(message) instead of aborting."
+            }
+            Builtin::Get => "Safe list lookup: Some(element) if 0<=index<len(xs), otherwise None.",
+            Builtin::Eprint => {
+                "Like print, but writes the display form + newline to stderr and returns ()."
+            }
+            Builtin::GetEnv => {
+                "Look up an environment variable: Some(value) or None when absent/non-unicode."
+            }
         }
     }
 }

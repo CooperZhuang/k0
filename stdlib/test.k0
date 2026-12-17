@@ -1,0 +1,2 @@
+assert(cond,msg)=cond?():error("assertion failed: "++msg);
+assertEq(actual,expected,msg)=actual==expected?():error("assertion failed: "++msg++"\n  expected: "++show(expected)++"\n  actual:   "++show(actual));
