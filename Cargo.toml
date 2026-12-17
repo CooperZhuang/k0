@@ -2,7 +2,7 @@
 name = "k0"
 version = "0.1.0"
 edition = "2024"
-description = "A token-minimal, statically typed programming language for AI agents"
+description = "A hobby, token-minimal, statically typed programming language for AI agents"
 license = "MIT"
 
 [[bin]]
