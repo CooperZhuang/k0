@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 
 use crate::builtins::Builtin;
-use crate::bytecode::{Constant, MAX_ARGC, MAX_LIST_LEN, Module, Op};
+use crate::bytecode::{Constant, FnProto, MAX_ARGC, MAX_LIST_LEN, Module, Op};
 use crate::diag::{Diag, Span};
 use crate::format::quote_str;
 
@@ -34,7 +34,7 @@ pub enum ValueKind {
 
 #[derive(Clone)]
 pub struct Closure {
-    pub proto: u32,
+    pub proto: Rc<FnProto>,
     pub captures: Rc<Vec<Value>>,
 }
 
@@ -97,20 +97,19 @@ impl Default for RunOptions {
 }
 
 pub fn run(module: &Module, opts: RunOptions) -> Result<Value, Diag> {
-    let main = &module.protos[0];
     let mut vm = Vm::new(module, opts);
-    let mut stack: Vec<Value> = std::iter::repeat_with(Value::unit)
-        .take(main.num_locals as usize)
-        .collect();
+    let main = Rc::clone(&vm.protos[0]);
+    let nlocals = main.num_locals as usize;
+    let mut stack: Vec<Value> = std::iter::repeat_with(Value::unit).take(nlocals).collect();
     let closure = Rc::new(Closure {
-        proto: 0,
+        proto: main,
         captures: Rc::new(Vec::new()),
     });
     let mut frames = vec![Frame {
         closure,
         ip: 0,
         base: 0,
-        nlocals: main.num_locals as usize,
+        nlocals,
     }];
     vm.run_frames(&mut stack, &mut frames)
 }
@@ -329,6 +328,7 @@ struct Frame {
 
 struct Vm<'m> {
     module: &'m Module,
+    protos: Vec<Rc<FnProto>>,
     globals: Vec<Option<Value>>,
     steps: u64,
     max_steps: u64,
@@ -342,6 +342,7 @@ impl<'m> Vm<'m> {
     fn new(module: &'m Module, opts: RunOptions) -> Vm<'m> {
         Vm {
             module,
+            protos: module.protos.iter().cloned().map(Rc::new).collect(),
             globals: vec![None; module.globals.len()],
             steps: 0,
             max_steps: opts.max_steps,
@@ -357,10 +358,7 @@ impl<'m> Vm<'m> {
             if e.trace.len() >= MAX_TRACE {
                 break;
             }
-            let proto = match self.module.protos.get(frame.closure.proto as usize) {
-                Some(p) => p,
-                None => continue,
-            };
+            let proto = &frame.closure.proto;
             let span = if frame.ip > 0 {
                 proto.locations.get(frame.ip - 1).copied()
             } else {
@@ -386,11 +384,16 @@ impl<'m> Vm<'m> {
             ));
         }
         self.host_depth += 1;
-        let res = self.run_frames_inner(stack, frames);
+        // The current frame lives in a local for the whole dispatch loop;
+        // `frames` holds only callers. This avoids indexing the frame vector
+        // and reloading its fields on every bytecode instruction.
+        let mut current = frames.pop().expect("entry frame");
+        let res = self.run_frames_inner(stack, frames, &mut current);
         self.host_depth -= 1;
         match res {
             Ok(v) => Ok(v),
             Err(mut e) => {
+                frames.push(current); // restore it so the trace includes it
                 self.append_trace(&mut e, frames);
                 Err(e)
             }
@@ -401,23 +404,12 @@ impl<'m> Vm<'m> {
         &mut self,
         stack: &mut Vec<Value>,
         frames: &mut Vec<Frame>,
+        cur: &mut Frame,
     ) -> Result<Value, Diag> {
         loop {
-            let fidx = frames.len() - 1;
-            let (ip, proto_id) = {
-                let f = &frames[fidx];
-                (f.ip, f.closure.proto as usize)
-            };
+            let ip = cur.ip;
             let (op, loc, code_len) = {
-                let p = match self.module.protos.get(proto_id) {
-                    Some(p) => p,
-                    None => {
-                        return Err(Diag::bare(
-                            "E0498",
-                            "invalid bytecode at runtime: bad function prototype",
-                        ));
-                    }
-                };
+                let p = &cur.closure.proto;
                 if ip >= p.code.len() {
                     return Err(Diag::bare(
                         "E0498",
@@ -440,7 +432,7 @@ impl<'m> Vm<'m> {
                     loc,
                 ));
             }
-            frames[fidx].ip = ip + 1;
+            cur.ip = ip + 1;
 
             match op {
                 Op::Const(idx) => {
@@ -463,7 +455,7 @@ impl<'m> Vm<'m> {
                     stack.push(v);
                 }
                 Op::LoadLocal(slot) => {
-                    let f = &frames[fidx];
+                    let f = &*cur;
                     let addr = f.base.saturating_add(slot as usize);
                     if slot as usize >= f.nlocals || addr >= stack.len() {
                         return Err(malformed("local slot out of range", loc));
@@ -473,7 +465,7 @@ impl<'m> Vm<'m> {
                 }
                 Op::SetLocal(slot) => {
                     let v = pop(stack, loc, "SetLocal")?;
-                    let f = &frames[fidx];
+                    let f = &*cur;
                     if slot as usize >= f.nlocals {
                         return Err(malformed("local slot out of range", loc));
                     }
@@ -484,7 +476,7 @@ impl<'m> Vm<'m> {
                     stack[addr] = v;
                 }
                 Op::LoadCapture(idx) => {
-                    let f = &frames[fidx];
+                    let f = &*cur;
                     let v = match f.closure.captures.get(idx as usize) {
                         Some(v) => v.clone(),
                         None => return Err(malformed("capture index out of range", loc)),
@@ -527,18 +519,18 @@ impl<'m> Vm<'m> {
                     *slot = Some(v);
                 }
                 Op::MakeClosure(pid) => {
-                    let (ncap, name) = match self.module.protos.get(pid as usize) {
-                        Some(p) => (p.num_captures as usize, p.name.clone()),
+                    let proto = match self.protos.get(pid as usize) {
+                        Some(p) => Rc::clone(p),
                         None => return Err(malformed("prototype index out of range", loc)),
                     };
-                    let _ = name;
+                    let ncap = proto.num_captures as usize;
                     if stack.len() < ncap {
                         return Err(malformed("not enough captures on stack", loc));
                     }
                     let start = stack.len() - ncap;
                     let captures: Vec<Value> = stack.split_off(start);
                     let cl = Rc::new(Closure {
-                        proto: pid,
+                        proto,
                         captures: Rc::new(captures),
                     });
                     stack.push(Value {
@@ -569,29 +561,26 @@ impl<'m> Vm<'m> {
                     if stack.len() < argc + 1 {
                         return Err(malformed("not enough arguments on stack", loc));
                     }
-                    let args = stack.split_off(stack.len() - argc);
-                    let callee = pop(stack, loc, "Call")?;
+                    // Fast call path: remove the callee in place and let the
+                    // existing argument slots become the callee locals. The
+                    // previous split_off-based implementation allocated a Vec
+                    // on every call.
+                    let callee_pos = stack.len() - argc - 1;
+                    let callee = stack.remove(callee_pos);
                     match callee.kind {
                         ValueKind::Closure(cl) => {
-                            let pid = cl.proto as usize;
-                            let (arity, nlocals, name) = match self.module.protos.get(pid) {
-                                Some(p) => {
-                                    (p.arity as usize, p.num_locals as usize, p.name.clone())
-                                }
-                                None => {
-                                    return Err(malformed("bad closure prototype", loc));
-                                }
-                            };
-                            if args.len() != arity {
+                            let arity = cl.proto.arity as usize;
+                            let nlocals = cl.proto.num_locals as usize;
+                            if argc != arity {
+                                let name = cl.proto.name.as_str();
                                 return Err(malformed(
                                     format!(
-                                        "function `{name}` expects {arity} argument(s), got {}",
-                                        args.len()
+                                        "function `{name}` expects {arity} argument(s), got {argc}"
                                     ),
                                     loc,
                                 ));
                             }
-                            if frames.len() >= self.max_depth {
+                            if frames.len() + 1 >= self.max_depth {
                                 return Err(Diag::new(
                                     "E0404",
                                     format!(
@@ -601,19 +590,23 @@ impl<'m> Vm<'m> {
                                     loc,
                                 ));
                             }
-                            let base = stack.len();
-                            stack.extend(args);
+                            let base = callee_pos;
                             while stack.len() < base + nlocals {
                                 stack.push(Value::unit());
                             }
-                            frames.push(Frame {
-                                closure: cl,
-                                ip: 0,
-                                base,
-                                nlocals,
-                            });
+                            let old = std::mem::replace(
+                                cur,
+                                Frame {
+                                    closure: cl,
+                                    ip: 0,
+                                    base,
+                                    nlocals,
+                                },
+                            );
+                            frames.push(old);
                         }
                         ValueKind::Builtin(b) => {
+                            let args = stack.split_off(callee_pos);
                             let r = self.call_builtin(b, args, loc)?;
                             stack.push(r);
                         }
@@ -639,35 +632,35 @@ impl<'m> Vm<'m> {
                             loc,
                         ));
                     }
-                    let args = stack.split_off(stack.len() - argc);
-                    let callee = pop(stack, loc, "TailCall")?;
+                    let callee_pos = stack.len() - argc - 1;
+                    let callee = stack.remove(callee_pos);
                     match callee.kind {
                         ValueKind::Closure(cl) => {
-                            let pid = cl.proto as usize;
-                            let (arity, nlocals, name) = match self.module.protos.get(pid) {
-                                Some(p) => {
-                                    (p.arity as usize, p.num_locals as usize, p.name.clone())
-                                }
-                                None => {
-                                    return Err(malformed("bad closure prototype", loc));
-                                }
-                            };
-                            if args.len() != arity {
+                            let arity = cl.proto.arity as usize;
+                            let nlocals = cl.proto.num_locals as usize;
+                            if argc != arity {
+                                let name = cl.proto.name.as_str();
                                 return Err(malformed(
                                     format!(
-                                        "function `{name}` expects {arity} argument(s), got {}",
-                                        args.len()
+                                        "function `{name}` expects {arity} argument(s), got {argc}"
                                     ),
                                     loc,
                                 ));
                             }
-                            let base = frames[fidx].base;
-                            stack.truncate(base);
-                            stack.extend(args);
+                            let base = cur.base;
+                            if callee_pos < base || base + argc > stack.len() {
+                                return Err(malformed("tail-call stack underflow", loc));
+                            }
+                            // Move the arguments down onto this frame's local
+                            // slots with swaps; no helper Vec is allocated.
+                            for i in 0..argc {
+                                stack.swap(base + i, callee_pos + i);
+                            }
+                            stack.truncate(base + argc);
                             while stack.len() < base + nlocals {
                                 stack.push(Value::unit());
                             }
-                            frames[fidx] = Frame {
+                            *cur = Frame {
                                 closure: cl,
                                 ip: 0,
                                 base,
@@ -675,14 +668,17 @@ impl<'m> Vm<'m> {
                             };
                         }
                         ValueKind::Builtin(b) => {
+                            let args = stack.split_off(callee_pos);
                             let r = self.call_builtin(b, args, loc)?;
-                            let base = frames[fidx].base;
-                            frames.pop();
+                            let base = cur.base;
                             stack.truncate(base);
-                            if frames.is_empty() {
-                                return Ok(r);
+                            match frames.pop() {
+                                Some(caller) => {
+                                    *cur = caller;
+                                    stack.push(r);
+                                }
+                                None => return Ok(r),
                             }
-                            stack.push(r);
                         }
                         other => {
                             return Err(malformed(
@@ -700,7 +696,7 @@ impl<'m> Vm<'m> {
                     if t >= code_len {
                         return Err(malformed("jump target out of range", loc));
                     }
-                    frames[fidx].ip = t;
+                    cur.ip = t;
                 }
                 Op::JumpIfFalse(target) => {
                     let cond = pop(stack, loc, "JumpIfFalse")?;
@@ -710,17 +706,19 @@ impl<'m> Vm<'m> {
                         if t >= code_len {
                             return Err(malformed("jump target out of range", loc));
                         }
-                        frames[fidx].ip = t;
+                        cur.ip = t;
                     }
                 }
                 Op::Return => {
                     let result = pop(stack, loc, "Return")?;
-                    let f = frames.pop().expect("frame");
-                    stack.truncate(f.base);
-                    if frames.is_empty() {
-                        return Ok(result);
+                    stack.truncate(cur.base);
+                    match frames.pop() {
+                        Some(caller) => {
+                            *cur = caller;
+                            stack.push(result);
+                        }
+                        None => return Ok(result),
                     }
-                    stack.push(result);
                 }
                 Op::Pop => {
                     pop(stack, loc, "Pop")?;
@@ -942,7 +940,7 @@ impl<'m> Vm<'m> {
                     if out.len() >= MAX_LIST_LEN {
                         return Err(list_limit(loc));
                     }
-                    out.push(self.apply(f.clone(), vec![x.clone()], loc)?);
+                    out.push(self.apply_args(f.clone(), [x.clone()], loc)?);
                 }
                 Value::list(out)
             }
@@ -951,7 +949,7 @@ impl<'m> Vm<'m> {
                 let xs = want_list(next("list")?, "filter", loc)?;
                 let mut out = Vec::new();
                 for x in xs.iter() {
-                    let r = self.apply(f.clone(), vec![x.clone()], loc)?;
+                    let r = self.apply_args(f.clone(), [x.clone()], loc)?;
                     let keep = match r.kind {
                         ValueKind::Bool(b) => b,
                         other => {
@@ -975,7 +973,7 @@ impl<'m> Vm<'m> {
                 let mut acc = next("initial value")?;
                 let xs = want_list(next("list")?, "fold", loc)?;
                 for x in xs.iter() {
-                    acc = self.apply(f.clone(), vec![acc, x.clone()], loc)?;
+                    acc = self.apply_args(f.clone(), [acc, x.clone()], loc)?;
                 }
                 acc
             }
@@ -1092,24 +1090,27 @@ impl<'m> Vm<'m> {
         Ok(result)
     }
 
-    fn apply(&mut self, f: Value, args: Vec<Value>, loc: Span) -> Result<Value, Diag> {
+    /// Invoke a function value with a fixed-size argument array. Closures get
+    /// their VM stack filled directly (no per-callback Vec allocation); only
+    /// the rarer builtin-as-a-value path converts the array to a Vec.
+    fn apply_args<const N: usize>(
+        &mut self,
+        f: Value,
+        args: [Value; N],
+        loc: Span,
+    ) -> Result<Value, Diag> {
         match f.kind {
             ValueKind::Closure(cl) => {
-                let pid = cl.proto as usize;
-                let (arity, nlocals, name) = match self.module.protos.get(pid) {
-                    Some(p) => (p.arity as usize, p.num_locals as usize, p.name.clone()),
-                    None => return Err(malformed("bad closure prototype", loc)),
-                };
-                if args.len() != arity {
+                let arity = cl.proto.arity as usize;
+                let nlocals = cl.proto.num_locals as usize;
+                if N != arity {
+                    let name = cl.proto.name.as_str();
                     return Err(malformed(
-                        format!(
-                            "function `{name}` expects {arity} argument(s), got {}",
-                            args.len()
-                        ),
+                        format!("function `{name}` expects {arity} argument(s), got {N}"),
                         loc,
                     ));
                 }
-                let mut stack = Vec::with_capacity(nlocals.max(arity));
+                let mut stack = Vec::with_capacity(nlocals.max(N));
                 stack.extend(args);
                 while stack.len() < nlocals {
                     stack.push(Value::unit());
@@ -1122,7 +1123,7 @@ impl<'m> Vm<'m> {
                 }];
                 self.run_frames(&mut stack, &mut frames)
             }
-            ValueKind::Builtin(b) => self.call_builtin(b, args, loc),
+            ValueKind::Builtin(b) => self.call_builtin(b, Vec::from(args), loc),
             other => Err(malformed(
                 format!(
                     "attempted to call a non-function value ({})",
