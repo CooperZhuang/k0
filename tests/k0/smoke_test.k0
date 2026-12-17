@@ -1,0 +1,5 @@
+use "std/test";
+use "std/list";
+assertEq(sortInts([3,1,2]),[1,2,3],"sortInts");
+assertEq(sum([1,2,3]),6,"sum");
+assert(match tryToInt("42"){Ok(n)=>n==42;Err(e)=>false},"tryToInt");

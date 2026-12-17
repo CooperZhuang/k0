@@ -162,11 +162,13 @@ impl Source {
             return None;
         }
         let offset = offset.min(self.total_len);
-        let idx = match self.files.binary_search_by_key(&offset, |f| f.base) {
-            Ok(i) => i,
-            Err(0) => 0,
-            Err(i) => i - 1,
-        };
+        // Pick the last file whose base is <= offset. Empty files share their
+        // base with the following file, so `binary_search` could select the
+        // empty file and misattribute the following file's spans.
+        let idx = self
+            .files
+            .partition_point(|f| f.base <= offset)
+            .saturating_sub(1);
         let f = &self.files[idx];
         Some((f, offset.saturating_sub(f.base).min(f.text.len())))
     }
@@ -178,11 +180,10 @@ impl Source {
             return None;
         }
         let offset = span.start.min(self.total_len);
-        let idx = match self.files.binary_search_by_key(&offset, |f| f.base) {
-            Ok(i) => i,
-            Err(0) => 0,
-            Err(i) => i - 1,
-        };
+        let idx = self
+            .files
+            .partition_point(|f| f.base <= offset)
+            .saturating_sub(1);
         let f = &self.files[idx];
         Some((f, offset.saturating_sub(f.base).min(f.text.len())))
     }

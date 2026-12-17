@@ -162,8 +162,9 @@ def main() -> int:
             "reduction_vs_python_normalized_pct": pct(t["python_normalized"], t["k0"]),
         }
 
+    k0_version = run([args.k0, "version"], b"").stdout.decode().strip().replace("k0 ", "")
     result = {
-        "k0_version": "0.1.0",
+        "k0_version": k0_version,
         "python": sys.version.split()[0],
         "method": {
             "k0": "canonical form emitted by `k0 fmt`; whitespace only where required",

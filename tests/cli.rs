@@ -1031,6 +1031,29 @@ fn module_errors_and_multi_file_diagnostics() {
     );
     assert_eq!(e.get("line").and_then(J::num), Some(1.0));
 
+    // An empty module has a zero-length source file; diagnostics in the next
+    // imported file must still point at that file (duplicate base offsets).
+    t.file("empty.k0", "");
+    t.file("afterempty.k0", "afterbad(x)=x+true;\n");
+    let useempty = t.file(
+        "useempty.k0",
+        "use \"empty.k0\";\nuse \"afterempty.k0\";\nafterbad(1)\n",
+    );
+    let o = k0(&["run", "--json", &useempty]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0202");
+    let j = json_out(&o);
+    let e = j.get("error").unwrap();
+    assert!(
+        e.get("file")
+            .and_then(J::str)
+            .unwrap()
+            .ends_with("afterempty.k0"),
+        "{:?}",
+        e.get("file")
+    );
+    assert_eq!(e.get("line").and_then(J::num), Some(1.0));
+
     // Missing .k0 extension is accepted for filesystem imports but imports
     // are relative to the importing module, not to the process CWD.
     let sub = t.dir.join("sub");
@@ -1122,6 +1145,17 @@ fn adts_patterns_and_match_errors() {
         assert_eq!(o.code, 2, "src {src:?} stdout {:?}", o.stdout);
         assert_eq!(err_code(&o), *want, "src {src:?}");
     }
+    // A constructor field list is bounded like function arguments; compiler
+    // and validator share MAX_ARGC.
+    let fields = (0..1025)
+        .map(|i| format!("f{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let big = format!("type Big=C({fields});1");
+    let o = k0(&["eval", "--json", &big]);
+    assert_eq!(o.code, 2);
+    assert_eq!(err_code(&o), "E0301");
+
     // Nested refutable patterns are not statically proven exhaustive; a miss
     // is the runtime E0414.
     let o = k0(&["eval", "--json", "match Some(2){Some(1)=>1;None=>0}"]);

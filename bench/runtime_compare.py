@@ -86,8 +86,11 @@ def main() -> int:
         "ratio_k0_over_cpython": round(statistics.median(a) / statistics.median(b), 2),
     }
     print(f"{'fib(30)':<18} K0 {fib_row['k0_ms_median']:8.2f} ms   CPython {fib_row['cpython_ms_median']:8.2f} ms   x{fib_row['ratio_k0_over_cpython']:.2f}")
+    k0_version = subprocess.run(
+        [K0, "version"], stdout=subprocess.PIPE, text=True
+    ).stdout.strip().replace("k0 ", "")
     result = {
-        "k0_version": "0.1.0",
+        "k0_version": k0_version,
         "python": sys.version.split()[0],
         "method": f"wall clock around subprocess; median of {RUNS} runs for tasks, 3 for fib(30); stdout captured; process start-up included",
         "tasks": rows,

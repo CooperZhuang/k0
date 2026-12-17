@@ -1,0 +1,5 @@
+use "std/test";
+type Tree(a)=Leaf(a)|Node(Tree(a),Tree(a));
+sumTree(t)=match t{Leaf(n)=>n;Node(l,r)=>sumTree(l)+sumTree(r)};
+assertEq(sumTree(Node(Leaf(1),Leaf(2))),3,"tree sum");
+assertEq(match tryToInt("x"){Ok(n)=>false;Err(e)=>slen(e)>0},true,"tryToInt error");

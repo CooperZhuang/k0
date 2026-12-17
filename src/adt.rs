@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{Item, TypeExpr, TypeExprKind};
 use crate::builtins::Builtin;
+use crate::bytecode::MAX_ARGC;
 use crate::diag::{Diag, Span};
 
 /// Reserved constructor ids of the prelude types (see `collect`).
@@ -150,6 +151,17 @@ pub fn collect(program: &crate::ast::Program) -> Result<Layout, Diag> {
                         v.name
                     ),
                     v.name_span,
+                ));
+            }
+            if v.fields.len() > MAX_ARGC as usize {
+                return Err(Diag::new(
+                    "E0301",
+                    format!(
+                        "constructor `{}` has {} fields; the maximum is {MAX_ARGC}",
+                        v.name,
+                        v.fields.len()
+                    ),
+                    v.span,
                 ));
             }
             let cid = ctor_arity.len() as u32;
